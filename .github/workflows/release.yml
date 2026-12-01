@@ -309,7 +309,7 @@ jobs:
   sparkle-pages:
     name: Deploy locally signed Appcast and release notes
     if: github.event_name == 'workflow_dispatch' && inputs.publish_sparkle_pages == true && github.ref == 'refs/heads/main'
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       pages: write
