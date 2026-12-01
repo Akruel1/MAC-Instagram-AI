@@ -1,145 +1,159 @@
 import SwiftUI
 import DesignSystem
 import Dependencies
-import MCP
 
 struct IntegrationsView: View {
     @Bindable var model: AppModel
     @Environment(\.studioPalette) private var palette
+    @State private var isRefreshing = false
+    @State private var isRunningPlan = false
 
     var body: some View {
-        ContentColumn(maxWidth: 860) {
-            WorkspaceHeader(
-                title: "Integrations",
-                status: model.features.ffmpegAvailable ? "Local tools detected" : "FFmpeg missing",
-                statusColor: model.features.ffmpegAvailable ? palette.success : palette.warning
-            ) {
-                StudioToolbarButton("Refresh", systemImage: "arrow.clockwise") {
-                    Task { await model.loadIntegrations() }
+        ContentColumn(maxWidth: StudioSpace.integrationsMaxWidth) {
+            WorkspaceHeader(title: "Integrations") {
+                StudioToolbarButton(
+                    isRefreshing ? "Refreshing…" : "Refresh",
+                    systemImage: "arrow.clockwise",
+                    isEnabled: !isRefreshing && !isRunningPlan
+                ) {
+                    Task {
+                        isRefreshing = true
+                        defer { isRefreshing = false }
+                        await model.loadIntegrations()
+                    }
                 }
             }
 
             VStack(alignment: .leading, spacing: StudioSpace.xl) {
                 toolsSection
-                dependenciesSection
-                mcpSection
-                hermesSection
+                sectionPanel { dependenciesSection }
+                sectionPanel { mcpSection }
+                sectionPanel { hermesSection }
             }
         }
-        .background(palette.bgBase)
-        .task { await model.loadIntegrations() }
     }
 
     private var toolsSection: some View {
-        VStack(alignment: .leading, spacing: StudioSpace.sm) {
-            StudioSectionLabel("Local tools")
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                toolCard("FFmpeg", ok: model.features.ffmpegAvailable, note: "Required for Studio")
-                toolCard("Node", ok: model.features.nodeAvailable, note: "Optional MCP / fixtures")
-                toolCard("Python", ok: model.features.pythonAvailable, note: "Optional tooling")
-                toolCard("ffprobe", ok: model.diagnostics.system.dependencies.first(where: { $0.id == "ffprobe" })?.available == true, note: "Media inspection")
+        VStack(alignment: .leading, spacing: StudioSpace.xs) {
+            StudioSectionHeader("Local tools")
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 280), spacing: StudioSpace.md, alignment: .top)],
+                alignment: .leading,
+                spacing: StudioSpace.md
+            ) {
+                sectionPanel {
+                    toolRow("FFmpeg", id: "ffmpeg", available: model.features.ffmpegAvailable, purpose: "Required for Studio")
+                }
+                sectionPanel {
+                    toolRow("Node", id: "node", available: model.features.nodeAvailable, purpose: "Optional for MCP and fixtures")
+                }
+                sectionPanel {
+                    toolRow("Python", id: "python", available: model.features.pythonAvailable, purpose: "Optional tooling")
+                }
+                sectionPanel {
+                    toolRow("ffprobe", id: "ffprobe", available: dependency("ffprobe")?.available == true, purpose: "Media inspection")
+                }
             }
         }
     }
 
-    private func toolCard(_ title: String, ok: Bool, note: String) -> some View {
-        HStack(spacing: 10) {
-            Circle().fill(ok ? palette.success : palette.textTertiary).frame(width: 7, height: 7)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(palette.textPrimary)
-                Text(note).font(.system(size: 11)).foregroundStyle(palette.textTertiary)
+    private func sectionPanel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(StudioSpace.md)
+            .studioGlassSurface()
+    }
+
+    private func dependency(_ id: String) -> DetectedDependency? {
+        model.diagnostics.system.dependencies.first { $0.id == id }
+    }
+
+    private func toolRow(_ title: String, id: String, available: Bool, purpose: String) -> some View {
+        let info = dependency(id)
+        let details = [info?.version, info?.path].compactMap { $0 }
+        return VStack(alignment: .leading, spacing: 0) {
+            StudioSettingsRow(title, subtitle: purpose) {
+                StudioInlineStatus(available ? "Ready" : "Missing", kind: available ? .success : .neutral)
             }
-            Spacer()
-            Text(ok ? "Ready" : "Missing")
-                .font(StudioType.caption)
-                .foregroundStyle(palette.textSecondary)
+            if !details.isEmpty {
+                Text(details.joined(separator: " · "))
+                    .font(StudioType.mono)
+                    .foregroundStyle(palette.textSecondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 8).fill(palette.bgElevated))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border, lineWidth: 0.5))
     }
 
     private var dependenciesSection: some View {
-        VStack(alignment: .leading, spacing: StudioSpace.sm) {
-            StudioSectionLabel("Installation plan")
+        VStack(alignment: .leading, spacing: StudioSpace.xs) {
+            StudioSectionHeader("Installation plan")
             if let plan = model.dependencyPlan, !plan.steps.isEmpty {
-                Text(plan.summary)
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.textSecondary)
+                detail(plan.summary)
                 ForEach(plan.steps, id: \.id) { step in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(step.title).font(.system(size: 13, weight: .medium)).foregroundStyle(palette.textPrimary)
-                            Text(step.rationale).font(.system(size: 11)).foregroundStyle(palette.textTertiary)
-                        }
-                        Spacer()
+                    StudioSettingsRow(step.title, subtitle: step.rationale) {
                         Text(step.packageManager)
                             .font(StudioType.caption)
-                            .foregroundStyle(palette.textTertiary)
+                            .foregroundStyle(palette.textSecondary)
                     }
-                    .padding(.vertical, 6)
                 }
-                StudioToolbarButton("Run plan…", systemImage: "hammer", isPrimary: true) {
-                    Task { await model.runDependencyPlan() }
+                StudioToolbarButton(
+                    isRunningPlan ? "Running plan…" : "Run plan…",
+                    systemImage: "hammer",
+                    isPrimary: true,
+                    isEnabled: !isRefreshing && !isRunningPlan
+                ) {
+                    Task {
+                        isRunningPlan = true
+                        defer { isRunningPlan = false }
+                        await model.runDependencyPlan()
+                    }
                 }
-                Text("Execution requires explicit approval.")
-                    .font(StudioType.caption)
-                    .foregroundStyle(palette.textTertiary)
             } else {
-                Text("No installation steps required right now.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.textSecondary)
+                detail("No installation steps required.")
             }
         }
     }
 
     private var mcpSection: some View {
-        VStack(alignment: .leading, spacing: StudioSpace.sm) {
-            StudioSectionLabel("Reviewed MCP")
+        VStack(alignment: .leading, spacing: StudioSpace.xs) {
+            StudioSectionHeader("Reviewed MCP integrations")
             if model.mcpIntegrations.isEmpty {
-                Text("No reviewed MCP integrations registered.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.textSecondary)
+                detail("No reviewed MCP integrations registered.")
             } else {
                 ForEach(model.mcpIntegrations, id: \.id) { item in
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.displayName)
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(palette.textPrimary)
-                            Text("\(item.installationMethod) · \(item.version)")
-                                .font(StudioType.caption)
-                                .foregroundStyle(palette.textTertiary)
-                            Text(item.requiredDependencies.isEmpty ? "No extra deps" : "Needs \(item.requiredDependencies.joined(separator: ", "))")
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.textTertiary)
+                    VStack(alignment: .leading, spacing: 0) {
+                        StudioSettingsRow(item.displayName, subtitle: "\(item.installationMethod) · \(item.version)") {
+                            Menu("Manage") {
+                                Button("Enable") { model.toggleMCP(id: item.id, enabled: true) }
+                                Button("Disable") { model.toggleMCP(id: item.id, enabled: false) }
+                            }
+                            .accessibilityLabel("Manage \(item.displayName)")
                         }
-                        Spacer()
-                        Toggle("Enable", isOn: Binding(
-                            get: { false },
-                            set: { model.toggleMCP(id: item.id, enabled: $0) }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
+                        detail(
+                            item.requiredDependencies.isEmpty
+                                ? "No additional dependencies"
+                                : "Requires \(item.requiredDependencies.joined(separator: ", "))"
+                        )
                     }
-                    .padding(12)
-                    .background(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border, lineWidth: 0.5))
                 }
             }
         }
     }
 
     private var hermesSection: some View {
-        VStack(alignment: .leading, spacing: StudioSpace.sm) {
-            StudioSectionLabel("Hermes (optional)")
-            let installed = model.hermesStatus?.installed == true
-            Text(installed
-                 ? "Hermes binary detected. Tool bridge remains disabled in this app build."
-                 : "Hermes is optional and not installed. The app works without it.")
-                .font(.system(size: 13))
-                .foregroundStyle(palette.textSecondary)
-                .frame(maxWidth: 520, alignment: .leading)
+        let installed = model.hermesStatus?.installed == true
+        return StudioSettingsRow(
+            "Hermes",
+            subtitle: installed ? "The tool bridge is disabled in this build." : "Optional tool bridge"
+        ) {
+            StudioInlineStatus(installed ? "Detected" : "Missing", kind: installed ? .success : .neutral)
         }
+    }
+
+    private func detail(_ text: String) -> some View {
+        Text(text)
+            .font(StudioType.body)
+            .foregroundStyle(palette.textSecondary)
     }
 }

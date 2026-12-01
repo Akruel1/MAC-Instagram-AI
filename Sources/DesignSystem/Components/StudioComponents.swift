@@ -9,8 +9,7 @@ public struct StudioSidebarItem: View {
     public let action: () -> Void
 
     @Environment(\.studioPalette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovering = false
+    @FocusState private var focused: Bool
 
     public init(
         title: String,
@@ -30,62 +29,94 @@ public struct StudioSidebarItem: View {
 
     public var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: StudioSpace.iconGap) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 16, alignment: .center)
-                    .foregroundStyle(iconColor)
+                    .font(StudioType.callout)
+                    .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
                 Text(title)
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(titleColor)
+                    .font(isSelected ? StudioType.body.weight(.semibold) : StudioType.body)
+                    .layoutPriority(1)
+                    .foregroundStyle(isSelected ? palette.accent : palette.textSecondary)
                 Spacer(minLength: 0)
                 if !isEnabled {
                     Text(disabledBadge)
-                        .font(StudioType.caption)
+                        .font(StudioType.captionEmphasis)
                         .foregroundStyle(palette.textTertiary)
+                        .fixedSize()
+                        .padding(.horizontal, StudioSpace.xxs)
+                        .padding(.vertical, StudioSpace.xxs)
+                        .background(palette.fillSubtle, in: Capsule())
                 }
             }
-            .padding(.leading, 10)
-            .padding(.trailing, 10)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(backgroundFill)
-            )
+            .padding(.leading, StudioSpace.sm)
+            .padding(.trailing, isEnabled ? StudioSpace.sm : StudioSpace.xxs)
+            .padding(.vertical, StudioSpace.xxs)
+            .frame(minHeight: StudioSpace.navigationRowMinHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(StudioSidebarButtonStyle(isSelected: isSelected))
+        .focused($focused)
+        .overlay {
+            if focused {
+                let lineWidth = palette.focusOutlineWidth
+                let outset = StudioSpace.focusGap + lineWidth
+                RoundedRectangle(cornerRadius: StudioRadius.control + outset)
+                    .strokeBorder(palette.focusOutline, lineWidth: lineWidth)
+                    .padding(-outset)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .zIndex(focused ? 1 : 0)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityLabel(title)
+        .accessibilityValue(isEnabled ? "" : disabledBadge)
+        // Coming soon opens a notice through the same action as the other items.
+        .accessibilityHint(isEnabled ? "" : "Opens a short notice about availability")
+    }
+}
+
+private struct StudioSidebarButtonStyle: ButtonStyle {
+    let isSelected: Bool
+
+    @Environment(\.studioPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background {
+                let shape = RoundedRectangle(cornerRadius: StudioRadius.control)
+                shape
+                    .fill(background(isPressed: configuration.isPressed))
+                    .overlay {
+                        shape.strokeBorder(isSelected ? palette.border : Color.clear, lineWidth: StudioSpace.borderWidth)
+                    }
+                    .animation(StudioMotion.reduced(reduceMotion, StudioMotion.press), value: configuration.isPressed)
+                    .animation(StudioMotion.reduced(reduceMotion, StudioMotion.hover), value: hovering)
+                    .animation(StudioMotion.reduced(reduceMotion, StudioMotion.selection), value: isSelected)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .overlay(alignment: .leading) {
                 if isSelected {
                     Capsule()
                         .fill(palette.accent)
-                        .frame(width: 2, height: 14)
-                        .padding(.leading, 3)
+                        .frame(width: StudioSpace.selectionMarkerWidth, height: 14)
+                        .padding(.leading, StudioSpace.xxs)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        // Keep disabled items clickable so FeaturePolicy can surface an informational message.
-        .opacity(isEnabled || isSelected ? 1 : 0.7)
-        .onHover { hovering = $0 }
-        .animation(StudioMotion.reduced(reduceMotion, StudioMotion.hover), value: hovering)
-        .animation(StudioMotion.reduced(reduceMotion, StudioMotion.state), value: isSelected)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityLabel(isEnabled ? title : "\(title), \(disabledBadge)")
-        .accessibilityHint(isEnabled ? "" : "Opens a short notice about availability")
+            .onHover { hovering = $0 }
     }
 
-    private var iconColor: Color {
-        if isSelected { return palette.accent }
-        return isEnabled ? palette.textSecondary : palette.textTertiary
-    }
-
-    private var titleColor: Color {
-        if isSelected { return palette.textPrimary }
-        return isEnabled ? palette.textSecondary : palette.textTertiary
-    }
-
-    private var backgroundFill: Color {
-        if isSelected { return palette.accentMuted }
-        if hovering && isEnabled { return palette.border.opacity(0.7) }
+    private func background(isPressed: Bool) -> Color {
+        if isPressed { return palette.fillPressed }
+        if hovering { return palette.fillHover }
+        if isSelected { return palette.fillSelected }
         return .clear
     }
 }
@@ -104,33 +135,10 @@ public struct StudioStatusPill: View {
     }
 
     public var body: some View {
-        Text(text)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(foreground)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(background)
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(palette.border.opacity(0.8), lineWidth: 0.5)
-            )
-    }
-
-    private var foreground: Color {
-        switch kind {
-        case .neutral: return palette.textSecondary
-        case .success: return palette.success
-        case .warning: return palette.warning
-        case .danger: return palette.danger
-        case .accent: return palette.accent
-        }
-    }
-
-    private var background: Color {
-        foreground.opacity(0.10)
+        StudioStatusLabel(text: text, kind: kind)
+            .padding(.horizontal, StudioSpace.xs)
+            .padding(.vertical, StudioSpace.xxs)
+            .background(kind == .accent ? palette.accentMuted : palette.fillSubtle, in: Capsule())
     }
 }
 
@@ -138,21 +146,61 @@ public struct StudioInlineStatus: View {
     public let label: String
     public let ok: Bool
 
-    @Environment(\.studioPalette) private var palette
+    private let text: String
+    private let kind: StudioStatusPill.Kind
 
     public init(_ label: String, ok: Bool) {
         self.label = label
         self.ok = ok
+        self.text = "\(label) \(ok ? "available" : "unavailable")"
+        self.kind = ok ? .success : .neutral
+    }
+
+    public init(_ label: String, kind: StudioStatusPill.Kind) {
+        self.label = label
+        self.ok = kind == .success
+        self.text = label
+        self.kind = kind
     }
 
     public var body: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(ok ? palette.success : palette.textTertiary)
-                .frame(width: 5, height: 5)
-            Text(label)
-                .font(StudioType.caption)
-                .foregroundStyle(palette.textTertiary)
+        StudioStatusLabel(text: text, kind: kind)
+    }
+}
+
+private struct StudioStatusLabel: View {
+    let text: String
+    let kind: StudioStatusPill.Kind
+
+    @Environment(\.studioPalette) private var palette
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: StudioSpace.xxs) {
+            Image(systemName: symbol)
+                .accessibilityHidden(true)
+            Text(text)
+        }
+        .font(StudioType.captionEmphasis)
+        .foregroundStyle(foreground)
+    }
+
+    private var symbol: String {
+        switch kind {
+        case .neutral: return "info.circle"
+        case .accent: return "sparkles"
+        case .success: return "checkmark.circle"
+        case .warning: return "exclamationmark.triangle"
+        case .danger: return "xmark.octagon"
+        }
+    }
+
+    private var foreground: Color {
+        switch kind {
+        case .neutral: return palette.textSecondary
+        case .accent: return palette.accent
+        case .success: return palette.success
+        case .warning: return palette.warning
+        case .danger: return palette.danger
         }
     }
 }
@@ -160,25 +208,28 @@ public struct StudioInlineStatus: View {
 public struct StudioProgressBar: View {
     public let progress: Double
 
-    @Environment(\.studioPalette) private var palette
+    private let label: String
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.studioPalette) private var palette
 
     public init(progress: Double) {
+        self.init(progress: progress, label: "Progress")
+    }
+
+    public init(progress: Double, label: String) {
         self.progress = progress
+        self.label = label
     }
 
     public var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(palette.border.opacity(0.55))
-                Capsule()
-                    .fill(palette.accent)
-                    .frame(width: max(3, geo.size.width * min(1, max(0, progress))))
-                    .animation(StudioMotion.reduced(reduceMotion, StudioMotion.state), value: progress)
-            }
-        }
-        .frame(height: 3)
-        .accessibilityValue(Text("\(Int(progress * 100)) percent"))
+        let value = progress.isNaN ? 0 : min(1, max(0, progress))
+        ProgressView(value: value)
+            .progressViewStyle(.linear)
+            .tint(palette.accent)
+            .animation(StudioMotion.reduced(reduceMotion, StudioMotion.loading), value: value)
+            .accessibilityLabel(label)
+            .accessibilityValue(Text(value, format: .percent.precision(.fractionLength(0))))
     }
 }
 
@@ -192,10 +243,12 @@ public struct StudioSectionLabel: View {
     }
 
     public var body: some View {
-        Text(title.uppercased())
-            .font(.system(size: 10, weight: .semibold))
-            .tracking(0.6)
+        Text(title)
+            .font(StudioType.sectionLabel)
+            .tracking(0.8)
+            .textCase(.uppercase)
             .foregroundStyle(palette.textTertiary)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -207,8 +260,7 @@ public struct StudioToolbarButton: View {
     public let action: () -> Void
 
     @Environment(\.studioPalette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hovering = false
+    @FocusState private var focused: Bool
 
     public init(
         _ title: String,
@@ -225,45 +277,55 @@ public struct StudioToolbarButton: View {
     }
 
     public var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
+        Group {
+            if isPrimary {
+                button
+                    .buttonStyle(StudioPrimaryButtonStyle())
+                    .focused($focused)
+                    .overlay {
+                        if focused {
+                            RoundedRectangle(cornerRadius: StudioRadius.control + StudioSpace.focusGap)
+                                .strokeBorder(palette.focusOutline, lineWidth: palette.focusOutlineWidth)
+                                .padding(-StudioSpace.focusGap - palette.focusOutlineWidth)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+            } else {
+                button.buttonStyle(.bordered)
             }
-            .padding(.horizontal, isPrimary ? 12 : 10)
-            .padding(.vertical, 6)
-            .foregroundStyle(foreground)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(background)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(border, lineWidth: 0.5)
-            )
         }
-        .buttonStyle(.plain)
         .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : 0.45)
-        .onHover { hovering = $0 }
-        .animation(StudioMotion.reduced(reduceMotion, StudioMotion.hover), value: hovering)
     }
 
-    private var foreground: Color {
-        if isPrimary { return Color(red: 0.12, green: 0.10, blue: 0.08) }
-        return palette.textPrimary
+    private var button: some View {
+        Button(action: action) {
+            if let systemImage {
+                Label(title, systemImage: systemImage)
+            } else {
+                Text(title)
+            }
+        }
     }
+}
 
-    private var background: Color {
-        if isPrimary { return hovering ? palette.accent.opacity(0.92) : palette.accent }
-        return hovering ? palette.bgElevated.opacity(0.9) : palette.bgElevated
-    }
+private struct StudioPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.studioPalette) private var palette
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
 
-    private var border: Color {
-        isPrimary ? palette.accent.opacity(0.35) : palette.border
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(StudioType.callout)
+            .foregroundStyle(enabled ? palette.onAccentAction : palette.textTertiary)
+            .padding(.horizontal, StudioSpace.sm)
+            .padding(.vertical, StudioSpace.xxs)
+            .frame(minHeight: StudioSpace.iconButtonMinSize)
+            .background(enabled ? palette.accentAction : palette.fillSubtle, in: RoundedRectangle(cornerRadius: StudioRadius.control))
+            .opacity(configuration.isPressed ? 0.78 : hovering && enabled ? 0.92 : 1)
+            .animation(StudioMotion.reduced(reduceMotion, StudioMotion.press), value: configuration.isPressed)
+            .animation(StudioMotion.reduced(reduceMotion, StudioMotion.hover), value: hovering)
+            .onHover { hovering = $0 }
     }
 }

@@ -1,3 +1,4 @@
+import Accessibility
 import SwiftUI
 import DesignSystem
 import Core
@@ -5,112 +6,97 @@ import Core
 struct DonateSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.studioPalette) private var palette
+    @State private var selectedID = DonationConfig.wallets.first?.id ?? ""
     @State private var copiedID: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Support the project")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text("If you enjoy Instagram AI Studio, you can support its development.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-            .padding(20)
+        VStack(alignment: .leading, spacing: StudioSpace.md) {
+            StudioSectionHeader(
+                "Support the project",
+                subtitle: "If you enjoy Instagram AI Studio, you can support its development."
+            )
 
-            Text("Verify the network before sending. Donations are optional and are never required to use the app.")
-                .font(.system(size: 11))
-                .foregroundStyle(palette.textTertiary)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 12)
+            Text("“A well-fed employer will never understand a hungry developer.” 🥺")
+                .font(StudioType.body.weight(.medium))
+                .foregroundStyle(palette.textSecondary)
+                .accessibilityLabel("A well-fed employer will never understand a hungry developer.")
+
+            Divider()
+
+            Picker("Network", selection: $selectedID) {
+                ForEach(DonationConfig.wallets) { wallet in
+                    Text("\(wallet.name) · \(wallet.network)").tag(wallet.id)
+                }
+            }
+            .pickerStyle(.menu)
+            .onChange(of: selectedID) { _, _ in copiedID = nil }
 
             ScrollView {
-                VStack(spacing: 14) {
-                    ForEach(DonationConfig.wallets) { wallet in
-                        walletCard(wallet)
-                    }
+                if let wallet = DonationConfig.wallet(id: selectedID) {
+                    walletDetails(wallet)
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 20)
+            }
+            .frame(maxHeight: 282)
+
+            Divider()
+
+            HStack(alignment: .center, spacing: StudioSpace.sm) {
+                Text("Donations are optional.")
+                    .font(StudioType.caption)
+                    .foregroundStyle(palette.textSecondary)
+                Spacer()
+                StudioToolbarButton("Done", isPrimary: true) { dismiss() }
+                    .keyboardShortcut(.defaultAction)
             }
         }
-        .frame(width: 560, height: 640)
-        .background(palette.bgElevated)
+        .padding(StudioSpace.lg)
+        .frame(minWidth: 420, idealWidth: 530, maxWidth: 580)
+        .studioGlassSurface(.sidebar, cornerRadius: 0)
         .studioPaletteEnvironment()
     }
 
-    private func walletCard(_ wallet: DonationConfig.Wallet) -> some View {
+    private func walletDetails(_ wallet: DonationConfig.Wallet) -> some View {
         let valid = DonationConfig.validate(wallet)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(wallet.name)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
-                Text(wallet.network)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.accent)
-                Spacer()
-            }
-
-            Text(wallet.networkWarning)
-                .font(.system(size: 11))
-                .foregroundStyle(palette.warning)
+        return VStack(alignment: .leading, spacing: StudioSpace.sm) {
+            StudioInlineStatus(wallet.networkWarning, kind: .warning)
                 .fixedSize(horizontal: false, vertical: true)
 
-            HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .top, spacing: StudioSpace.md) {
                 QRCodeImage(payload: wallet.address, dimension: 132)
-                    .padding(8)
-                    .background(Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .accessibilityLabel("QR code for \(wallet.name) address")
+                    .padding(StudioSpace.xs)
+                    .background(.white, in: RoundedRectangle(cornerRadius: StudioRadius.control))
+                    .accessibilityLabel("QR code for \(wallet.name) address on \(wallet.network)")
 
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: StudioSpace.xs) {
+                    StudioSectionLabel("Wallet address")
                     Text(wallet.address)
                         .font(StudioType.mono)
-                        .foregroundStyle(palette.textSecondary)
+                        .foregroundStyle(palette.textPrimary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(spacing: 8) {
-                        StudioToolbarButton(
-                            copiedID == wallet.id ? "Copied" : "Copy address",
-                            systemImage: copiedID == wallet.id ? "checkmark" : "doc.on.doc",
-                            isEnabled: valid
-                        ) {
-                            copy(wallet)
-                        }
-                        if !valid {
-                            Text("Address mismatch")
-                                .font(StudioType.caption)
-                                .foregroundStyle(palette.danger)
-                        }
+                    StudioToolbarButton(
+                        copiedID == wallet.id ? "Copied" : "Copy address",
+                        systemImage: copiedID == wallet.id ? "checkmark" : "doc.on.doc",
+                        isEnabled: valid
+                    ) {
+                        copy(wallet)
+                    }
+                    if !valid {
+                        StudioInlineStatus("Address mismatch", kind: .danger)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(palette.bgBase.opacity(0.55))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(palette.border, lineWidth: 0.5)
-        )
+        .padding(StudioSpace.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .studioGlassSurface(.emphasized)
     }
 
     private func copy(_ wallet: DonationConfig.Wallet) {
         guard DonationClipboard.copyAddress(wallet) else { return }
         copiedID = wallet.id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-            if copiedID == wallet.id { copiedID = nil }
-        }
+        AccessibilityNotification.Announcement("Address copied").post()
     }
 }

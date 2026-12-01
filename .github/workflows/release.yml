@@ -1,6 +1,6 @@
 # Release builds for Instagram AI Studio.
 # Trigger: version tags (v*) or manual workflow_dispatch.
-# Does not notarize unless secrets are configured.
+# Uses ad-hoc code signing; it does not notarize or use Apple Developer ID.
 # Pin third-party actions to immutable SHAs.
 #
 # Runner note (2026-11): macOS 14 GitHub-hosted images are retired.
@@ -26,15 +26,24 @@ on:
         type: boolean
         default: true
       release_tag:
-        description: "Existing tag to attach the draft release to (e.g. v0.3.0). Leave empty when triggered by a tag push."
+        description: "Existing tag matching Scripts/version.env (for example v0.4.0)"
         required: false
         type: string
-        default: "v0.3.0"
+        default: ""
+      publish_sparkle_pages:
+        description: "Deploy a locally signed Appcast and release notes from an already-published Release (no signing secret)"
+        required: true
+        type: boolean
+        default: false
+      sparkle_release_tag:
+        description: "Already-published GitHub Release tag to attach the Sparkle archive to (for example v0.5.0)"
+        required: false
+        type: string
+        default: ""
 
-# Minimal token permissions. contents:write is required to create draft releases
-# and upload assets. Do not broaden beyond this workflow's needs.
+# Read by default. Write access is granted only to the release jobs that need it.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -46,6 +55,7 @@ env:
 jobs:
   test:
     name: Test (macOS)
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_sparkle_pages != true
     runs-on: macos-15
     steps:
       - name: Checkout
@@ -64,11 +74,15 @@ jobs:
       - name: Swift tests
         run: swift test
 
+      - name: Cloudflare Worker tests
+        run: node --test Services/InstagramTokenExchange/test/*.test.mjs
+
       - name: TestHarness
         run: swift run -c debug TestHarness
 
   build-matrix:
     name: Build ${{ matrix.arch }}
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_sparkle_pages != true
     needs: test
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -104,8 +118,13 @@ jobs:
           # shellcheck disable=SC1091
           source Scripts/version.env
           OVERRIDE="${{ github.event.inputs.version_override || '' }}"
-          if [[ -n "$OVERRIDE" ]]; then
-            VERSION="$OVERRIDE"
+          if [[ -n "$OVERRIDE" && "$OVERRIDE" != "$VERSION" ]]; then
+            echo 'version_override must match Scripts/version.env; update VERSION and BUILD_NUMBER in source before dispatch.' >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF:-}" == refs/tags/* && "${GITHUB_REF_NAME}" != "v$VERSION" ]]; then
+            echo "tag ${GITHUB_REF_NAME} must match v$VERSION from Scripts/version.env" >&2
+            exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "build=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
@@ -117,10 +136,15 @@ jobs:
           Scripts/generate_app_icon.sh
 
       - name: Package app (${{ matrix.arch }})
+        env:
+          IAS_SPARKLE_FEED_URL: https://akruel1.github.io/MAC-Instagram-AI/appcast.xml
         run: |
           chmod +x Scripts/*.sh
-          # Unsigned in CI unless Developer ID secrets are configured.
-          Scripts/package_macos_app.sh release "${{ matrix.arch }}" none
+          source Scripts/sparkle_public_key.env
+          export IAS_SPARKLE_PUBLIC_ED_KEY="$SPARKLE_PUBLIC_KEY"
+          # Ad-hoc bundle signature (not Developer ID / not notarized). Required so
+          # Apple Silicon Gatekeeper does not treat linker-signed SPM binaries as "damaged".
+          Scripts/package_macos_app.sh release "${{ matrix.arch }}" adhoc
 
       - name: Verify architecture
         run: |
@@ -154,15 +178,69 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  universal-package:
+    name: Build Universal 2 app and DMG
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_sparkle_pages != true
+    needs: test
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Select Xcode and validate version
+        run: |
+          set -euo pipefail
+          if [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
+            sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          fi
+          source Scripts/version.env
+          OVERRIDE="${{ github.event.inputs.version_override || '' }}"
+          [[ -z "$OVERRIDE" || "$OVERRIDE" == "$VERSION" ]] || { echo 'version_override must match Scripts/version.env' >&2; exit 1; }
+          [[ "${GITHUB_REF:-}" != refs/tags/* || "${GITHUB_REF_NAME}" == "v$VERSION" ]] || { echo 'tag must match Scripts/version.env' >&2; exit 1; }
+          xcodebuild -version
+          swift --version
+
+      - name: Package Universal 2 app and DMG
+        env:
+          IAS_SPARKLE_FEED_URL: https://akruel1.github.io/MAC-Instagram-AI/appcast.xml
+        run: |
+          set -euo pipefail
+          chmod +x Scripts/*.sh
+          source Scripts/sparkle_public_key.env
+          export IAS_SPARKLE_PUBLIC_ED_KEY="$SPARKLE_PUBLIC_KEY"
+          Scripts/package_universal_app.sh release adhoc
+          Scripts/package_universal_dmg.sh
+          source Scripts/version.env
+          APP="build/apps/InstagramAIStudio-${VERSION}-macOS-universal.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          while IFS= read -r -d '' candidate; do
+            if file -b "$candidate" | grep -q 'Mach-O'; then
+              lipo "$candidate" -verify_arch x86_64 arm64 >/dev/null || {
+                echo "Non-Universal Mach-O component: $candidate" >&2
+                exit 1
+              }
+            fi
+          done < <(find "$APP/Contents" -type f -print0)
+
+      - name: Upload Universal 2 DMG artifact
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+        with:
+          name: dmg-Universal2
+          path: |
+            build/release/*-universal.dmg
+            build/release/*-universal.dmg.sha256
+          if-no-files-found: error
+          retention-days: 14
+
   publish:
     name: Publish GitHub Release (draft)
-    needs: build-matrix
+    needs: [build-matrix, universal-package]
     runs-on: ubuntu-latest
-    # Tag pushes always create a draft. workflow_dispatch creates a draft only when requested,
-    # attaching assets to an existing tag (recovery path for v0.3.0 without moving the tag).
+    # Tag pushes create a draft. workflow_dispatch creates one only when requested,
+    # attaching assets to an existing tag that must match Scripts/version.env.
     if: >
       startsWith(github.ref, 'refs/tags/v') ||
-      (github.event_name == 'workflow_dispatch' && inputs.create_draft_release == true)
+      (github.event_name == 'workflow_dispatch' && inputs.create_draft_release == true && inputs.publish_sparkle_pages != true)
     permissions:
       contents: write
     steps:
@@ -188,6 +266,7 @@ jobs:
           else
             TAG="${GITHUB_REF_NAME}"
           fi
+          [[ "$TAG" == "v$VERSION" ]] || { echo "release tag $TAG must match v$VERSION" >&2; exit 1; }
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Draft release target tag=$TAG version=$VERSION"
@@ -207,6 +286,7 @@ jobs:
           cd dist
           test -f "InstagramAIStudio-${VERSION}-macOS-Intel-x86_64.dmg"
           test -f "InstagramAIStudio-${VERSION}-macOS-AppleSilicon-arm64.dmg"
+          test -f "MAC-Instagram-AI-v${VERSION}-universal.dmg"
           shasum -a 256 *.dmg | tee SHA256SUMS.txt
           ls -la
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -218,39 +298,182 @@ jobs:
           name: Instagram AI Studio ${{ steps.collect.outputs.version }}
           draft: true
           prerelease: false
-          generate_release_notes: true
+          body_path: ReleaseNotes/v${{ steps.collect.outputs.version }}.md
           fail_on_unmatched_files: true
-          body: |
-            ## Instagram AI Studio ${{ steps.collect.outputs.version }}
-
-            Native macOS app for local creative workflows.
-
-            ### Downloads
-            - **Intel (x86_64):** `InstagramAIStudio-${{ steps.collect.outputs.version }}-macOS-Intel-x86_64.dmg`
-            - **Apple Silicon (arm64):** `InstagramAIStudio-${{ steps.collect.outputs.version }}-macOS-AppleSilicon-arm64.dmg`
-
-            ### Compatibility
-            - macOS 14+
-            - Separate architecture builds (not a universal binary)
-
-            ### Signing / Gatekeeper
-            Builds are **not** Apple Developer ID signed and are **not notarized by Apple** unless release secrets were configured.
-
-            **Method A — Control-click:** Drag the app to Applications, then Control-click → Open (confirm when prompted).
-
-            **Method B — Privacy & Security:** Open the app; if blocked, go to System Settings → Privacy & Security → Open Anyway → confirm.
-
-            Do not disable Gatekeeper, use `spctl --master-disable`, or remove quarantine attributes.
-
-            ### Known limitations
-            - Studio video editor is marked Coming soon
-            - Live Instagram / Claude integrations require your own credentials and are not pre-verified
-            - FFmpeg is detected from MacPorts or Homebrew when installed (not bundled)
-            - CI builds on macOS 15 arm64 runners; Intel binaries are cross-compiled and arch-verified with `lipo` (Intel CI runtime not claimed)
-
-            See `SHA256SUMS.txt` for checksums.
           files: |
             dist/*.dmg
             dist/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  sparkle-pages:
+    name: Deploy locally signed Appcast and release notes
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_sparkle_pages == true && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout trusted main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+
+      - name: Resolve the already-published Release
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.sparkle_release_tag }}
+        run: |
+          set -euo pipefail
+          source Scripts/version.env
+          [[ -n "$TAG" ]] || { echo 'sparkle_release_tag is required' >&2; exit 1; }
+          [[ "$TAG" == "v$VERSION" ]] || { echo 'Release tag must match Scripts/version.env' >&2; exit 1; }
+          RELEASE_JSON="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,tagName)"
+          [[ "$(jq -r .tagName <<<"$RELEASE_JSON")" == "$TAG" ]] || { echo 'Release tag mismatch' >&2; exit 1; }
+          [[ "$(jq -r .isDraft <<<"$RELEASE_JSON")" == false ]] || { echo 'Refusing to deploy an Appcast before the Release is published' >&2; exit 1; }
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download locally signed public assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          ASSET_DIR="$RUNNER_TEMP/sparkle-assets"
+          mkdir -p "$ASSET_DIR"
+          ARCHIVE="InstagramAIStudio-${VERSION}-macOS-universal.zip"
+          CHECKSUM="$ARCHIVE.sha256"
+          NOTES="InstagramAIStudio-${VERSION}-macOS-universal.md"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$ASSET_DIR" \
+            --pattern "$ARCHIVE" --pattern "$CHECKSUM" --pattern appcast.xml --pattern "$NOTES"
+          for file in "$ARCHIVE" "$CHECKSUM" appcast.xml "$NOTES"; do
+            test -s "$ASSET_DIR/$file" || { echo "Missing required signed Release asset: $file" >&2; exit 1; }
+          done
+          (cd "$ASSET_DIR" && shasum -a 256 -c "$CHECKSUM")
+          echo "asset_dir=$ASSET_DIR" >> "$GITHUB_ENV"
+          echo "archive=$ARCHIVE" >> "$GITHUB_ENV"
+          echo "notes=$NOTES" >> "$GITHUB_ENV"
+
+      - name: Validate Appcast metadata and asset ordering
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD: ${{ steps.meta.outputs.build }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          ARCHIVE: InstagramAIStudio-${{ steps.meta.outputs.version }}-macOS-universal.zip
+          NOTES: InstagramAIStudio-${{ steps.meta.outputs.version }}-macOS-universal.md
+          APPCAST: ${{ runner.temp }}/sparkle-assets/appcast.xml
+          SITE_BASE: https://akruel1.github.io/MAC-Instagram-AI/
+          RELEASE_BASE: https://github.com/Akruel1/MAC-Instagram-AI/releases/download/${{ steps.meta.outputs.tag }}/
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCODE'
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          sparkle = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
+          appcast_path = Path(os.environ['APPCAST'])
+          raw = appcast_path.read_bytes()
+          if b'<!-- sparkle-signatures:' not in raw:
+              raise SystemExit('Appcast feed signature marker is missing')
+          root = ET.fromstring(raw)
+          item = root.find('./channel/item')
+          if item is None:
+              raise SystemExit('Appcast has no update item')
+          if item.findtext(sparkle + 'shortVersionString') != os.environ['VERSION']:
+              raise SystemExit('Appcast version does not match the selected release')
+          if item.findtext(sparkle + 'version') != os.environ['BUILD']:
+              raise SystemExit('Appcast build number does not match Scripts/version.env')
+          if item.findtext(sparkle + 'minimumSystemVersion') != '14.0':
+              raise SystemExit('Appcast minimum macOS version is not 14.0')
+          enclosure = item.find('enclosure')
+          notes = item.find(sparkle + 'releaseNotesLink')
+          if enclosure is None or not enclosure.get(sparkle + 'edSignature'):
+              raise SystemExit('Appcast enclosure signature is missing')
+          if notes is None or not notes.get(sparkle + 'edSignature'):
+              raise SystemExit('Appcast release-notes signature is missing')
+          expected_archive = os.environ['RELEASE_BASE'] + os.environ['ARCHIVE']
+          expected_notes = os.environ['SITE_BASE'] + os.environ['NOTES']
+          if enclosure.get('url') != expected_archive:
+              raise SystemExit('Appcast archive URL does not match the published Release asset')
+          if notes.text != expected_notes:
+              raise SystemExit('Appcast release-notes URL does not match the Pages artifact')
+          print('Appcast XML, version/build, signatures, URLs and OS minimum validated.')
+          PYCODE
+
+      - name: Verify public Release assets before Appcast deployment
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          PUBLIC_DIR="$RUNNER_TEMP/public-release-assets"
+          ASSET_DIR="$RUNNER_TEMP/sparkle-assets"
+          mkdir -p "$PUBLIC_DIR"
+          ARCHIVE="InstagramAIStudio-${VERSION}-macOS-universal.zip"
+          CHECKSUM="$ARCHIVE.sha256"
+          NOTES="InstagramAIStudio-${VERSION}-macOS-universal.md"
+          RELEASE_BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          for file in "$ARCHIVE" "$CHECKSUM" appcast.xml "$NOTES"; do
+            curl --fail --location --silent --show-error "$RELEASE_BASE/$file" -o "$PUBLIC_DIR/$file"
+            cmp -s "$ASSET_DIR/$file" "$PUBLIC_DIR/$file" || { echo "Public asset differs from verified Release asset: $file" >&2; exit 1; }
+          done
+          (cd "$PUBLIC_DIR" && shasum -a 256 -c "$CHECKSUM")
+
+      - name: Prepare Pages artifact (feed plus every linked file)
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          SITE="$RUNNER_TEMP/appcast-site"
+          ASSET_DIR="$RUNNER_TEMP/sparkle-assets"
+          NOTES="InstagramAIStudio-${VERSION}-macOS-universal.md"
+          mkdir -p "$SITE"
+          cp "$ASSET_DIR/appcast.xml" "$SITE/appcast.xml"
+          cp "$ASSET_DIR/appcast.xml" "$SITE/index.xml"
+          cp "$ASSET_DIR/$NOTES" "$SITE/$NOTES"
+          test "$(find "$SITE" -type f | wc -l | tr -d ' ')" -eq 3
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        with:
+          path: ${{ runner.temp }}/appcast-site
+
+      - name: Deploy Appcast after Release asset verification
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+
+      - name: Verify published HTTPS endpoints
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          PAGE_URL: https://akruel1.github.io/MAC-Instagram-AI
+        run: |
+          set -euo pipefail
+          SITE="$RUNNER_TEMP/appcast-site"
+          CHECK="$RUNNER_TEMP/deployed-check"
+          mkdir -p "$CHECK"
+          NOTES="InstagramAIStudio-${VERSION}-macOS-universal.md"
+          for path in appcast.xml index.xml "$NOTES"; do
+            ok=false
+            for attempt in $(seq 1 12); do
+              if curl --fail --location --silent --show-error "$PAGE_URL/$path" -o "$CHECK/$path" && cmp -s "$SITE/$path" "$CHECK/$path"; then
+                ok=true
+                break
+              fi
+              sleep 10
+            done
+            [[ "$ok" == true ]] || { echo "Published Pages endpoint failed verification: $PAGE_URL/$path" >&2; exit 1; }
+          done
+          echo 'Appcast and signed release notes are live and byte-identical over HTTPS.'

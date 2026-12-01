@@ -14,13 +14,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Akruel1/MAC-Instagram-AI/releases/download/v0.3.0/InstagramAIStudio-0.3.0-macOS-Intel-x86_64.dmg"><strong>Download for Intel Mac</strong></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/Akruel1/MAC-Instagram-AI/releases/download/v0.3.0/InstagramAIStudio-0.3.0-macOS-AppleSilicon-arm64.dmg"><strong>Download for Apple Silicon</strong></a>
+  <strong>v0.4.0 Universal 2 DMG</strong> (Intel + Apple Silicon)<br>
+  <code>MAC-Instagram-AI-v0.4.0-universal.dmg</code>
 </p>
 
 <p align="center">
-  <sub>Direct links to the v0.3.0 release assets. Filenames must match exactly.</sub>
+  <sub>Built locally for handoff. GitHub Release is not created automatically.</sub>
 </p>
 
 ---
@@ -43,18 +42,29 @@ Instagram AI Studio is a **native SwiftUI** macOS application for managing local
 
 ## Installation
 
-1. Download the DMG that matches your Mac architecture.
-2. Open the DMG and drag **Instagram AI Studio** into **Applications**.
+1. Open `MAC-Instagram-AI-v0.4.0-universal.dmg` (Universal 2 — works on Intel and Apple Silicon).
+2. Drag **Instagram AI Studio** into **Applications**.
 3. Launch from Applications (see Gatekeeper notes below).
 
-### Choose the correct build
+### Requirements
 
-| Your Mac | Download |
-|----------|----------|
-| Intel (x86_64) | `InstagramAIStudio-0.3.0-macOS-Intel-x86_64.dmg` |
-| Apple Silicon (M-series) | `InstagramAIStudio-0.3.0-macOS-AppleSilicon-arm64.dmg` |
+| Item | Value |
+|------|--------|
+| macOS | 14.0+ |
+| Architecture | Universal 2 (`x86_64` + `arm64`) |
+| Local Cloudflare / Wrangler / Node | **Not required** |
+| Cloud Worker | `https://instagram-ai-studio-token-exchange.tecca5864.workers.dev` |
 
-Checksums ship with each GitHub Release (`SHA256SUMS.txt`).
+SHA-256: see `MAC-Instagram-AI-v0.4.0-universal.dmg.sha256`.
+
+### Connect Instagram & Claude
+
+1. **Instagram:** Settings → Connect (Unified Login). Browser completes OAuth via the public Worker HTTPS callback.
+2. **Claude:** Settings → paste Anthropic API key (Keychain only). Prefer the Models API picker; no silent model switching.
+
+### Meta Development Mode
+
+Until App Review, only Meta App Roles / Test Users can connect. Add the customer as a role on the Meta app. Public access for arbitrary Instagram accounts is **not** confirmed without Advanced Access.
 
 ## Gatekeeper & signing
 
@@ -79,9 +89,17 @@ When a Developer ID–signed and notarized build is published, this section will
 ## Feature availability & limitations
 
 - **Studio** remains visible in the sidebar but is marked **Coming soon**. The editor UI is not offered in this release.
-- **Claude** and **Instagram** connections are optional. Live API flows require your own credentials and are **not pre-verified** in CI.
+- **Claude** and **Instagram** connections are optional. Live Instagram OAuth uses the app’s shared Instagram App ID plus a server-side token exchange; end users do **not** create a Meta Developer app. Live flows are **not** claimed as verified without a real Instagram account test.
 - No account registration is required for personalization; your display name stays on this Mac.
 - Donations are optional. No payment processing, wallet connection, or seed-phrase requests.
+
+## Connect Instagram
+
+1. Open **Overview** or **Settings** and choose **Connect Instagram**.
+2. Sign in on the official Instagram OAuth page in your browser.
+3. Return to the app — the access token is stored in Keychain only.
+
+Requires a deployed token-exchange Worker (`Services/InstagramTokenExchange`) and `INSTAGRAM_TOKEN_EXCHANGE_URL` (or a bundled production URL). Meta App Review / Live Mode is required before arbitrary public Instagram accounts can connect.
 
 ## Local dependencies
 
@@ -90,7 +108,7 @@ When a Developer ID–signed and notarized build is published, this section will
 | macOS 14+ | Yes | Intel or Apple Silicon |
 | FFmpeg / FFprobe | Optional tooling | Detected from MacPorts (`/opt/local`), Homebrew Apple Silicon (`/opt/homebrew`), Homebrew Intel (`/usr/local`), or `PATH`. **Not bundled.** |
 | Claude API key | Optional | Stored in Keychain when you add it |
-| Meta / Instagram credentials | Optional | For Analytics sync when configured |
+| Instagram account | Optional | Connect via Instagram Login — no App Secret from the user |
 
 Use **Integrations** inside the app for discovery and install guidance.
 

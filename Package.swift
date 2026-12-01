@@ -15,7 +15,8 @@ let package = Package(
         .executable(name: "InstagramAIStudio", targets: ["InstagramAIStudio"])
     ],
     dependencies: [
-        .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0")
+        .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.0.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1")
     ],
     targets: [
         .target(
@@ -88,13 +89,19 @@ let package = Package(
         ),
         .target(
             name: "AppUI",
-            dependencies: ["DesignSystem", "BackendInterface", "Core", "Persistence", "Jobs", "Dependencies", "Hermes"],
+            dependencies: [
+                "DesignSystem", "BackendInterface", "Core", "Persistence", "Jobs", "Dependencies", "Hermes", "Instagram",
+                .product(name: "Sparkle", package: "Sparkle")
+            ],
             path: "Sources/AppUI"
         ),
         .executableTarget(
             name: "InstagramAIStudio",
             dependencies: ["AppUI", "DesignSystem", "BackendInterface", "Core"],
-            path: "Sources/InstagramAIStudio"
+            path: "Sources/InstagramAIStudio",
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])
+            ]
         ),
         .executableTarget(
             name: "CLI",
@@ -119,9 +126,9 @@ let package = Package(
         ),
         .testTarget(name: "CoreTests", dependencies: ["Core"], path: "Tests/CoreTests"),
         .testTarget(name: "PersistenceTests", dependencies: ["Persistence", "Core"], path: "Tests/PersistenceTests"),
-        .testTarget(name: "AITests", dependencies: ["AI", "Core", "Persistence"], path: "Tests/AITests"),
+        .testTarget(name: "AITests", dependencies: ["AI", "Core", "Persistence", "Instagram", "MCP", "Video"], path: "Tests/AITests"),
         .testTarget(name: "MCPTests", dependencies: ["MCP", "Core"], path: "Tests/MCPTests"),
-        .testTarget(name: "InstagramTests", dependencies: ["Instagram", "Core"], path: "Tests/InstagramTests"),
+        .testTarget(name: "InstagramTests", dependencies: ["Instagram", "Core", "Persistence"], path: "Tests/InstagramTests"),
         .testTarget(name: "VideoTests", dependencies: ["Video", "Core", "Jobs", "Persistence"], path: "Tests/VideoTests"),
         .testTarget(name: "DependenciesTests", dependencies: ["Dependencies", "Core"], path: "Tests/DependenciesTests"),
         .testTarget(name: "HermesTests", dependencies: ["Hermes", "Core"], path: "Tests/HermesTests"),

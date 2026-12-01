@@ -52,6 +52,8 @@ public enum AppPreferenceKey {
     public static let appearance = "ui.appearance"
     public static let displayName = "ui.displayName"
     public static let displayNamePromptCompleted = "ui.displayName.promptCompleted"
+    /// User-selected Claude model ID. Must be confirmed against Models API before use when possible.
+    public static let claudePreferredModel = "claude.preferredModel"
 }
 
 public enum DisplayNamePolicy {

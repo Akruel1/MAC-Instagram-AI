@@ -9,17 +9,9 @@ struct SidebarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             brand
-                .padding(.top, 18)
-                .padding(.bottom, 18)
+                .padding(.vertical, StudioSpace.lg)
 
-            Text("LIBRARY")
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.7)
-                .foregroundStyle(palette.textTertiary)
-                .padding(.horizontal, 14)
-                .padding(.bottom, 6)
-
-            VStack(spacing: 1) {
+            VStack(spacing: StudioSpace.xxs) {
                 ForEach(AppModel.Workspace.allCases) { workspace in
                     StudioSidebarItem(
                         title: workspace.title,
@@ -33,68 +25,71 @@ struct SidebarView: View {
                     .help(workspace.isEnabled ? workspace.title : FeaturePolicy.studioComingSoonMessage)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, StudioSpace.xs)
 
-            Spacer(minLength: 16)
+            Spacer(minLength: StudioSpace.md)
 
-            VStack(spacing: 10) {
-                DonateButton {
-                    model.donatePresented = true
-                }
-                .padding(.horizontal, 12)
+            footer
+                .padding(.bottom, StudioSpace.sm)
 
-                footer
+            DonateButton {
+                model.donatePresented = true
             }
+            .padding(.horizontal, StudioSpace.sm)
         }
-        .padding(.bottom, 12)
-        .background(palette.bgSidebar)
+        .padding(.bottom, StudioSpace.sm)
+        .frame(maxWidth: .infinity)
+        .studioGlassSurface(.sidebar, cornerRadius: 0)
     }
 
     private var brand: some View {
         HStack(alignment: .center, spacing: 10) {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(palette.accent)
-                .frame(width: 18, height: 18)
-                .overlay(
-                    Text("A")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundStyle(Color(red: 0.12, green: 0.10, blue: 0.08))
-                )
+            Image(systemName: "camera.aperture")
+                .font(StudioType.headline)
+                .foregroundStyle(palette.accent)
+                .frame(width: StudioSpace.navigationRowMinHeight, height: StudioSpace.navigationRowMinHeight)
+                .studioGlassSurface(.emphasized, cornerRadius: StudioRadius.control)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Instagram AI Studio")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(StudioType.callout.weight(.semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                 Text(model.displayName)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(StudioType.caption)
                     .foregroundStyle(palette.textTertiary)
                     .lineLimit(1)
                     .accessibilityLabel("Display name \(model.displayName)")
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, StudioSpace.md)
     }
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Rectangle().fill(palette.border).frame(height: 0.5).padding(.horizontal, 10)
+            Divider().padding(.horizontal, StudioSpace.sm)
             VStack(alignment: .leading, spacing: 5) {
                 footerLine("Claude", model.features.claudeConfigured ? "Connected" : "Optional")
-                footerLine("Instagram", model.instagramConnected ? "Connected" : "Optional")
+                footerLine(
+                    "Instagram",
+                    model.linkedAccount.tokenExpired
+                        ? "Reconnect"
+                        : (model.instagramConnected ? "Connected" : "Optional")
+                )
                 footerLine("FFmpeg", model.features.ffmpegAvailable ? "Ready" : "Missing")
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, StudioSpace.md)
         }
     }
 
     private func footerLine(_ title: String, _ value: String) -> some View {
         HStack {
             Text(title)
-                .font(.system(size: 11, weight: .medium))
+                .font(StudioType.captionEmphasis)
                 .foregroundStyle(palette.textTertiary)
             Spacer()
             Text(value)
-                .font(.system(size: 11, weight: .medium))
+                .font(StudioType.captionEmphasis)
                 .foregroundStyle(palette.textSecondary)
         }
     }

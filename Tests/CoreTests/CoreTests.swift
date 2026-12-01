@@ -11,8 +11,15 @@ final class CoreTests: XCTestCase {
 
     func testModelCatalogAllowsConfiguredOverride() throws {
         let catalog = ModelCatalog.default
-        XCTAssertEqual(try catalog.resolve(nil), "claude-sonnet-4-5")
+        XCTAssertEqual(try catalog.resolve(nil), "claude-sonnet-5-5")
         XCTAssertEqual(try catalog.resolve("custom-model-id"), "custom-model-id")
+        XCTAssertTrue(catalog.contains("claude-sonnet-5-5"))
+    }
+
+    func testAnthropicNotFoundClassifier() {
+        let body = #"{"error":{"type":"not_found_error","message":"model: claude-sonnet-4-5"}}"#
+        let error = ErrorClassifier.classifyHTTP(status: 404, body: body)
+        XCTAssertTrue(error.localizedDescription.localizedCaseInsensitiveContains("automatically"))
     }
 
     func testInMemoryKeychain() throws {
@@ -63,5 +70,34 @@ final class CoreTests: XCTestCase {
         container.registerSingleton(42)
         XCTAssertEqual(try container.resolve(Int.self), 42)
         XCTAssertThrowsError(try container.resolve(String.self))
+    }
+}
+
+extension CoreTests {
+    func testCredentialAvailabilityPreservesLoadingAndAccessFailureStates() {
+        let loading = FeatureAvailability(
+            claudeCredentialState: .loading,
+            instagramCredentialState: .loading
+        )
+        XCTAssertEqual(loading.claudeCredentialState, .loading)
+        XCTAssertEqual(loading.instagramCredentialState, .loading)
+
+        let accessDenied = FeatureAvailability(
+            claudeCredentialState: .accessDenied,
+            instagramCredentialState: .error
+        )
+        XCTAssertFalse(accessDenied.claudeConfigured)
+        XCTAssertEqual(accessDenied.claudeCredentialState, .accessDenied)
+        XCTAssertEqual(accessDenied.instagramCredentialState, .error)
+    }
+
+    func testUnifiedAuthenticationRequiresBothCredentialParts() {
+        let credentials = InMemoryKeychainStore()
+        XCTAssertNoThrow(try credentials.setSecret("id", account: KeychainAccount.unifiedCredentialID))
+        XCTAssertFalse(try! credentials.hasSecret(account: KeychainAccount.unifiedCredentialID)
+            && credentials.hasSecret(account: KeychainAccount.unifiedCredentialSecret))
+        XCTAssertNoThrow(try credentials.setSecret("secret", account: KeychainAccount.unifiedCredentialSecret))
+        XCTAssertTrue(try! credentials.hasSecret(account: KeychainAccount.unifiedCredentialID)
+            && credentials.hasSecret(account: KeychainAccount.unifiedCredentialSecret))
     }
 }

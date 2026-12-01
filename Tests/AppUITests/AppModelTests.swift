@@ -81,7 +81,7 @@ final class AppModelTests: XCTestCase {
         let dark = StudioPalette(scheme: .dark)
         let light = StudioPalette(scheme: .light)
         XCTAssertNotEqual(dark.bgBase, light.bgBase)
-        XCTAssertEqual(dark.accent, light.accent)
+        XCTAssertNotEqual(dark.accent, light.accent)
     }
 
     func testClaudeKeyAdvancesPrimaryAction() async throws {

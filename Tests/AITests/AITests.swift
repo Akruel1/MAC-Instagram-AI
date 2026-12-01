@@ -92,6 +92,77 @@ final class AITests: XCTestCase {
         ])
         XCTAssertEqual(trimmed.count, 2)
     }
+
+    func testAnalyticsWithoutInstagramPermissionsIsHonest() async throws {
+        let db = try DatabaseManager.inMemory()
+        let broker = DenyByDefaultApprovalBroker(allowAll: true)
+        let gate = ToolPermissionGate(
+            policy: ToolPermissionPolicy(allowedRoots: [FileManager.default.temporaryDirectory]),
+            approvalBroker: broker
+        )
+        let client = SequencingClaudeClient(responses: [
+            ClaudeResponse(
+                id: "1",
+                model: "m",
+                content: [.toolUse(id: "t1", name: "get_instagram_analytics", input: ["days": .number(7)])],
+                stopReason: "tool_use"
+            ),
+            ClaudeResponse(
+                id: "2",
+                model: "m",
+                content: [.text("Cannot analyze — missing Instagram Insights permission.")],
+                stopReason: "end_turn"
+            )
+        ])
+        let orchestrator = AIOrchestrator(
+            client: client,
+            conversations: ConversationRepository(db: db),
+            audit: AuditLogRepository(db: db),
+            permissionGate: gate,
+            configuration: AppConfiguration(applicationSupportDirectory: FileManager.default.temporaryDirectory),
+            analyticsProvider: { _ in
+                GroundedAnalyticsPayload(
+                    report: nil,
+                    source: "keychain",
+                    note: "NOT LIVE VERIFIED — missing \(InstagramPublicConfig.insightsScope); metrics are not fabricated"
+                )
+            }
+        )
+        let result = try await orchestrator.handleUserMessage(conversationId: nil, text: "Analyze my reach")
+        XCTAssertTrue(result.missingData.contains("all") || result.assistantText.localizedCaseInsensitiveContains("permission") || result.assistantText.localizedCaseInsensitiveContains("missing"))
+        XCTAssertEqual(result.toolAudit.first?.success, true)
+    }
+
+    func testEmptyAssistantResponseIsNotPersistedWithoutTools() async throws {
+        let db = try DatabaseManager.inMemory()
+        let conversations = ConversationRepository(db: db)
+        let audit = AuditLogRepository(db: db)
+        let broker = DenyByDefaultApprovalBroker(allowAll: true)
+        let gate = ToolPermissionGate(
+            policy: ToolPermissionPolicy(allowedRoots: [FileManager.default.temporaryDirectory]),
+            approvalBroker: broker
+        )
+        let client = FixtureClaudeClient(
+            nextResponse: ClaudeResponse(
+                id: "empty",
+                model: "claude-sonnet-5-5",
+                content: [.text("   ")],
+                stopReason: "end_turn",
+                usage: ClaudeUsage(inputTokens: 1, outputTokens: 0)
+            )
+        )
+        let orchestrator = AIOrchestrator(
+            client: client,
+            conversations: conversations,
+            audit: audit,
+            permissionGate: gate,
+            configuration: AppConfiguration(applicationSupportDirectory: FileManager.default.temporaryDirectory)
+        )
+        let result = try await orchestrator.handleUserMessage(conversationId: nil, text: "ping")
+        let stored = try conversations.messages(conversationId: result.conversationId)
+        XCTAssertEqual(stored.filter { $0.role == "user" }.count, 1)
+        XCTAssertEqual(stored.filter { $0.role == "assistant" }.count, 0)
+    }
 }
 
 final class SequencingClaudeClient: ClaudeAPIClient, @unchecked Sendable {

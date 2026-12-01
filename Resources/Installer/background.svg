@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="440" viewBox="0 0 680 440" role="img" aria-labelledby="title description">
+  <title id="title">Instagram AI Studio installer background</title>
+  <desc id="description">Graphite and indigo artwork for a drag-to-install Finder window.</desc>
+  <defs>
+    <linearGradient id="graphite" x1="0" y1="0" x2="0" y2="440" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#13141C"/>
+      <stop offset="0.53" stop-color="#222431"/>
+      <stop offset="1" stop-color="#191B25"/>
+    </linearGradient>
+    <radialGradient id="header-glow" cx="340" cy="-55" r="392" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#555B79" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#555B79" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="app-glow" cx="184" cy="215" r="139" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F5C16B" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#F5C16B" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="applications-glow" cx="496" cy="215" r="139" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7774DA" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#7774DA" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x1="0" y1="138" x2="0" y2="304" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#353950"/>
+      <stop offset="0.37" stop-color="#484C64"/>
+      <stop offset="0.69" stop-color="#767676"/>
+      <stop offset="0.97" stop-color="#767676"/>
+      <stop offset="1" stop-color="#6E6F74"/>
+    </linearGradient>
+    <linearGradient id="glass-edge" x1="0" y1="138" x2="0" y2="304" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A6ABFF" stop-opacity="0.42"/>
+      <stop offset="0.48" stop-color="#BDC2D8" stop-opacity="0.15"/>
+      <stop offset="1" stop-color="#BDC2D8" stop-opacity="0.22"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="680" height="440" fill="url(#graphite)"/>
+  <rect width="680" height="440" fill="url(#header-glow)"/>
+  <circle cx="184" cy="215" r="139" fill="url(#app-glow)"/>
+  <circle cx="496" cy="215" r="139" fill="url(#applications-glow)"/>
+
+  <g font-family="Helvetica Neue" text-anchor="middle">
+    <text x="340" y="64" font-size="31" font-weight="600" fill="#F2F3FA">Instagram AI Studio</text>
+    <text x="340" y="91" font-size="14" fill="#BDC2D8">Your creative workspace for Instagram</text>
+  </g>
+
+  <!-- Finder positions the real icons at (184, 207) and (496, 207). The neutral lower area sits under the native labels. -->
+  <g fill="#13141C" fill-opacity="0.42">
+    <rect x="105" y="142" width="158" height="166" rx="29"/>
+    <rect x="417" y="142" width="158" height="166" rx="29"/>
+  </g>
+  <g fill="url(#glass)" stroke="url(#glass-edge)" stroke-width="1">
+    <rect x="106" y="138" width="156" height="166" rx="28"/>
+    <rect x="418" y="138" width="156" height="166" rx="28"/>
+  </g>
+  <path d="M 298 207 H 382 M 368 194 L 382 207 L 368 220" fill="none" stroke="#A6ABFF" stroke-opacity="0.78" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <line x1="64" y1="386" x2="616" y2="386" stroke="#A6AEC8" stroke-opacity="0.23"/>
+  <g font-family="Helvetica Neue" text-anchor="middle">
+    <text x="340" y="352" font-size="16" font-weight="500" fill="#F2F3FA">Drag Instagram AI Studio into Applications</text>
+    <text x="340" y="414" font-size="12" fill="#BDC2D8">Version {{VERSION}} · Universal 2 · macOS {{MIN_MACOS}}+</text>
+  </g>
+</svg>

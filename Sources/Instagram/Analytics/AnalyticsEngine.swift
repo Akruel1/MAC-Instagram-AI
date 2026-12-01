@@ -94,14 +94,18 @@ public struct AnalyticsEngine: Sendable {
         self.repository = repository
     }
 
+    /// Persists observed insights only. Ensures the account (and optional media) parent
+    /// rows exist in the same transaction before metrics are written. Missing values stay nil.
     public func persistInsights(
-        accountId: String,
-        mediaId: String?,
+        account: InstagramAccountRecord,
+        media: InstagramMediaRecord? = nil,
         insights: [InsightMetricDTO],
         provenance: String
     ) throws -> [ObservedMetric] {
-        var observed: [ObservedMetric] = []
+        let mediaId = media?.id
         if insights.isEmpty {
+            // Still upsert the account so later Sync/report queries have a parent row.
+            try repository.persistInsightBatch(account: account, media: media, metrics: [])
             return [
                 ObservedMetric(
                     name: "_empty_insights_payload",
@@ -113,26 +117,29 @@ public struct AnalyticsEngine: Sendable {
                 )
             ]
         }
+        var observed: [ObservedMetric] = []
+        var records: [InstagramMetricRecord] = []
         for insight in insights {
-            let value = insight.values.last?.value
+            let value = insight.resolvedValue
             let completeness: MetricCompleteness
-            if insight.values.isEmpty {
+            if insight.values.isEmpty && insight.totalValue == nil {
                 completeness = .missing
             } else if value == nil {
                 completeness = .unavailable
             } else {
                 completeness = .complete
             }
-            let record = InstagramMetricRecord(
-                accountId: accountId,
-                mediaId: mediaId,
-                metricName: insight.name,
-                metricValue: value,
-                period: insight.period,
-                provenance: provenance,
-                completeness: completeness
+            records.append(
+                InstagramMetricRecord(
+                    accountId: account.id,
+                    mediaId: mediaId,
+                    metricName: insight.name,
+                    metricValue: value,
+                    period: insight.period,
+                    provenance: provenance,
+                    completeness: completeness
+                )
             )
-            try repository.insertMetric(record)
             observed.append(
                 ObservedMetric(
                     name: insight.name,
@@ -144,7 +151,22 @@ public struct AnalyticsEngine: Sendable {
                 )
             )
         }
+        try repository.persistInsightBatch(account: account, media: media, metrics: records)
         return observed
+    }
+
+    /// Legacy convenience — prefer `persistInsights(account:media:insights:provenance:)`.
+    public func persistInsights(
+        accountId: String,
+        mediaId: String?,
+        insights: [InsightMetricDTO],
+        provenance: String
+    ) throws -> [ObservedMetric] {
+        let account = InstagramAccountRecord(id: accountId, username: accountId)
+        let media = mediaId.map {
+            InstagramMediaRecord(id: $0, accountId: accountId, mediaType: "UNKNOWN")
+        }
+        return try persistInsights(account: account, media: media, insights: insights, provenance: provenance)
     }
 
     public func buildReport(

@@ -97,6 +97,42 @@ public final class ClaudeClient: ClaudeAPIClient, @unchecked Sendable {
         return key
     }
 
+    /// Lists model IDs from Anthropic Models API (`GET /v1/models`). Does not change the configured default.
+    public func listModelIDs() async throws -> [String] {
+        var request = URLRequest(url: configuration.claudeAPIBaseURL.appendingPathComponent("v1/models"))
+        request.httpMethod = "GET"
+        request.timeoutInterval = configuration.defaultRequestTimeout
+        request.setValue(try apiKey(), forHTTPHeaderField: "x-api-key")
+        request.setValue(anthropicVersion, forHTTPHeaderField: "anthropic-version")
+        let (data, response) = try await http.data(for: request)
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw AppError.network("Invalid Claude models response")
+        }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw ErrorClassifier.classifyHTTP(status: httpResponse.statusCode, body: String(data: data, encoding: .utf8))
+        }
+        struct Envelope: Decodable {
+            struct Model: Decodable { let id: String }
+            let data: [Model]
+        }
+        return try JSONDecoder().decode(Envelope.self, from: data).data.map(\.id)
+    }
+
+    /// Validates `model` against an optional live Models API list.
+    /// Local ModelCatalog is a hint only — never treated as confirmation.
+    /// Never substitutes another model.
+    public func validateModelID(_ model: String, againstRemoteIDs remote: [String]? = nil) throws {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw AppError.configuration("Claude model ID is empty")
+        }
+        if let remote, !remote.isEmpty, !remote.contains(trimmed) {
+            throw AppError.notFound(
+                "Claude model '\(trimmed)' is not in the Anthropic Models API list for this key. Available (sample): \(remote.prefix(8).joined(separator: ", ")). The app will not switch models automatically."
+            )
+        }
+    }
+
     private func sendOnce(
         model: String,
         messages: [ClaudeMessage],

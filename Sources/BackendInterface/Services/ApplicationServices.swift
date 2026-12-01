@@ -65,9 +65,17 @@ public struct ApplicationServices: Sendable {
         return url
     }
 
+    public func connectInstagram(openURL: @escaping @Sendable (URL) -> Void) async throws {
+        _ = try await runtime.connectInstagram(openURL: openURL)
+    }
+
     public func completeInstagramOAuth(callbackURL: URL) async throws {
         _ = try await runtime.oauth.completeAuthorization(callbackURL: callbackURL)
         runtime.markInstagramAuthenticated(true)
+    }
+
+    public var instagramTokenExchangeConfigured: Bool {
+        runtime.configuration.instagramTokenExchangeURL != nil
     }
 
     public func clearInstagramCredentials() async throws {
@@ -88,6 +96,22 @@ public struct ApplicationServices: Sendable {
 
     public func sendChat(conversationId: String?, text: String, model: String? = nil) async throws -> OrchestratorResult {
         try await runtime.chat(conversationId: conversationId, text: text, model: model)
+    }
+
+    public func listClaudeModelIDs() async throws -> [String] {
+        try await runtime.listClaudeModelIDs()
+    }
+
+    public func preferredClaudeModel() -> String {
+        runtime.preferredClaudeModel()
+    }
+
+    public func setPreferredClaudeModel(_ model: String) throws {
+        try runtime.setPreferredClaudeModel(model)
+    }
+
+    public func updateConversationModel(conversationId: String, model: String) throws {
+        try runtime.updateConversationModel(conversationId: conversationId, model: model)
     }
 
     public func listConversations() throws -> [ConversationRecord] {

@@ -136,4 +136,38 @@ public struct ConversationRepository: Sendable {
             }
         }
     }
+
+    public func get(id: String) throws -> ConversationRecord? {
+        try dbQueue.read { db in
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT * FROM conversations WHERE id = ?",
+                arguments: [id]
+            ) else { return nil }
+            return ConversationRecord(
+                id: row["id"],
+                title: row["title"],
+                createdAt: row["created_at"],
+                updatedAt: row["updated_at"],
+                model: row["model"]
+            )
+        }
+    }
+
+    /// Updates the conversation model without deleting messages (history preserved).
+    public func updateModel(conversationId: String, model: String) throws {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw AppError.validation("Claude model ID must not be empty")
+        }
+        try dbQueue.write { db in
+            try db.execute(
+                sql: "UPDATE conversations SET model = ?, updated_at = ? WHERE id = ?",
+                arguments: [trimmed, Date(), conversationId]
+            )
+            if db.changesCount == 0 {
+                throw AppError.notFound("Conversation \(conversationId) not found")
+            }
+        }
+    }
 }

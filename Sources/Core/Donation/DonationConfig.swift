@@ -56,4 +56,9 @@ public enum DonationConfig: Sendable {
     public static func validate(_ wallet: Wallet) -> Bool {
         wallets.contains(where: { $0.id == wallet.id && $0.address == wallet.address })
     }
+
+    /// Confirmed HTTPS donation page from `.github/FUNDING.yml` (`custom`).
+    public static let fundingPageURL = URL(string: "https://akruel1.github.io/Akruel1/donate/")!
+
+    public static var hasConfiguredFundingPage: Bool { true }
 }

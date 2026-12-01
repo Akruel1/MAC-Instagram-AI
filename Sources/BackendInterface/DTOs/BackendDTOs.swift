@@ -43,14 +43,25 @@ public struct OnboardingStatusDTO: Sendable, Equatable, Codable {
 
 public struct LinkedInstagramAccountDTO: Sendable, Equatable, Codable {
     public var userID: String?
+    public var username: String?
     public var authenticated: Bool
     public var tokenExpired: Bool
+    public var permissions: [String]
     public var note: String
 
-    public init(userID: String?, authenticated: Bool, tokenExpired: Bool, note: String) {
+    public init(
+        userID: String?,
+        username: String? = nil,
+        authenticated: Bool,
+        tokenExpired: Bool,
+        permissions: [String] = [],
+        note: String
+    ) {
         self.userID = userID
+        self.username = username
         self.authenticated = authenticated
         self.tokenExpired = tokenExpired
+        self.permissions = permissions
         self.note = note
     }
 }
@@ -93,13 +104,23 @@ public struct ChatMessageDTO: Sendable, Equatable, Codable {
     public var role: String
     public var text: String
     public var createdAt: Date
+    /// Compact label for tool-only turns (never used as a blank bubble body).
+    public var toolSummary: String?
 
-    public init(id: String, conversationId: String, role: String, text: String, createdAt: Date) {
+    public init(
+        id: String,
+        conversationId: String,
+        role: String,
+        text: String,
+        createdAt: Date,
+        toolSummary: String? = nil
+    ) {
         self.id = id
         self.conversationId = conversationId
         self.role = role
         self.text = text
         self.createdAt = createdAt
+        self.toolSummary = toolSummary
     }
 }
 

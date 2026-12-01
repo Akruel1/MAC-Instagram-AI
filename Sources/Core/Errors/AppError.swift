@@ -44,6 +44,9 @@ extension AppError: LocalizedError {
 
 public enum ErrorClassifier: Sendable {
     public static func classifyHTTP(status: Int, body: String?) -> AppError {
+        if let anthropic = classifyAnthropic(status: status, body: body) {
+            return anthropic
+        }
         switch status {
         case 401: return .authentication(body ?? "Unauthorized")
         case 403: return .authorization(body ?? "Forbidden")
@@ -54,5 +57,34 @@ public enum ErrorClassifier: Sendable {
         case 500..<600: return .network(body ?? "Server error \(status)")
         default: return .network("Unexpected HTTP \(status)")
         }
+    }
+
+    /// Parse Anthropic error JSON without substituting an alternate model.
+    public static func classifyAnthropic(status: Int, body: String?) -> AppError? {
+        guard let body, let data = body.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let error = (json["error"] as? [String: Any]) ?? json
+        let type = (error["type"] as? String) ?? ""
+        let message = (error["message"] as? String) ?? body
+        if type == "not_found_error" || message.localizedCaseInsensitiveContains("not_found_error") {
+            return .notFound(
+                "Claude model was not found by Anthropic (\(message)). Check the model ID in Settings/catalog. The app did not switch models automatically."
+            )
+        }
+        if type == "authentication_error" {
+            return .authentication(message)
+        }
+        if type == "permission_error" {
+            return .authorization(message)
+        }
+        if type == "rate_limit_error" || status == 429 {
+            return .rateLimited(retryAfter: nil)
+        }
+        if status == 404 || type.contains("not_found") {
+            return .notFound(message)
+        }
+        return nil
     }
 }

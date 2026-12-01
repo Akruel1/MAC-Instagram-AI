@@ -15,44 +15,105 @@ case "$ARCH" in
     PLATFORM_SLUG="AppleSilicon-arm64"
     VOL_NAME="Instagram AI Studio (Apple Silicon)"
     ;;
-  *)
-    echo "error: unsupported arch '$ARCH'" >&2
-    exit 1
-    ;;
+  *) echo "error: unsupported arch '$ARCH'" >&2; exit 1 ;;
 esac
 
 APP_SRC="$ROOT/build/apps/InstagramAIStudio-${VERSION}-macOS-${ARCH}.app"
 OUT_DIR="$ROOT/build/release"
 DMG_NAME="InstagramAIStudio-${VERSION}-macOS-${PLATFORM_SLUG}.dmg"
 DMG_PATH="$OUT_DIR/$DMG_NAME"
-STAGE="$OUT_DIR/dmg-stage-${ARCH}"
+ASSET_DIR="$ROOT/Resources/Installer"
+RENDERER="$ROOT/Scripts/render_installer_background.swift"
+BACKGROUND_SVG="$ASSET_DIR/background.svg"
 
 if [[ ! -d "$APP_SRC" ]]; then
   echo "error: missing app bundle: $APP_SRC" >&2
   echo "Run: Scripts/package_macos_app.sh release $ARCH" >&2
   exit 1
 fi
+if [[ ! -f "$BACKGROUND_SVG" || ! -f "$RENDERER" ]]; then
+  echo "error: branded installer assets are incomplete (need $BACKGROUND_SVG and $RENDERER)" >&2
+  exit 1
+fi
+
+MIN_MACOS=$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$APP_SRC/Contents/Info.plist")
+[[ -n "$MIN_MACOS" ]] || { echo "error: app Info.plist has no LSMinimumSystemVersion" >&2; exit 1; }
 
 mkdir -p "$OUT_DIR"
-rm -rf "$STAGE" "$DMG_PATH"
-mkdir -p "$STAGE"
+WORK_DIR="$(mktemp -d "$OUT_DIR/.dmg-${ARCH}.XXXXXX")"
+STAGE="$WORK_DIR/stage"
+RW_DMG="$WORK_DIR/styled.dmg"
+FINAL_DMG="$WORK_DIR/$DMG_NAME"
+MOUNT_POINT="$WORK_DIR/mount"
+MOUNTED=0
+cleanup() {
+  if (( MOUNTED )); then hdiutil detach "$MOUNT_POINT" -quiet || true; fi
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT INT TERM
+mkdir -p "$STAGE" "$MOUNT_POINT" "$STAGE/.background"
 
-cp -R "$APP_SRC" "$STAGE/${DISPLAY_NAME}.app"
+app_manifest() {
+  ( cd "$1"; find -s . \( -type f -o -type l \) -print | while IFS= read -r relative_path; do
+      if [[ -L "$relative_path" ]]; then
+        printf 'L %s %s\n' "$relative_path" "$(readlink "$relative_path")"
+      else
+        printf 'F %s ' "$relative_path"
+        shasum -a 256 "$relative_path" | cut -d ' ' -f 1
+      fi
+    done )
+}
+app_manifest "$APP_SRC" > "$WORK_DIR/source-app.manifest"
+
+if ! swift "$RENDERER" "$STAGE/.background/background.png" "$VERSION" "$MIN_MACOS"; then
+  echo "error: installer background renderer failed; refusing to create an unbranded DMG" >&2
+  exit 1
+fi
+[[ -s "$STAGE/.background/background.png" ]] || { echo "error: renderer produced no background image" >&2; exit 1; }
+ditto --rsrc --extattr --acl "$APP_SRC" "$STAGE/${DISPLAY_NAME}.app"
+app_manifest "$STAGE/${DISPLAY_NAME}.app" > "$WORK_DIR/staged-app.manifest"
+if ! cmp -s "$WORK_DIR/source-app.manifest" "$WORK_DIR/staged-app.manifest"; then
+  echo "error: staged app bundle differs from source; refusing to package" >&2
+  exit 1
+fi
 ln -s /Applications "$STAGE/Applications"
 
-# Optional background support folder (Finder may ignore without AppleScript styling).
-mkdir -p "$STAGE/.background"
+hdiutil create -quiet -volname "$VOL_NAME" -srcfolder "$STAGE" -format UDRW "$RW_DMG"
+hdiutil attach "$RW_DMG" -readwrite -noverify -noautoopen -mountpoint "$MOUNT_POINT" >/dev/null
+MOUNTED=1
 
-hdiutil create \
-  -volname "$VOL_NAME" \
-  -srcfolder "$STAGE" \
-  -ov \
-  -format UDZO \
-  "$DMG_PATH"
+osascript - "$MOUNT_POINT" "${DISPLAY_NAME}.app" <<'APPLESCRIPT'
+on run argv
+  set mountPath to item 1 of argv
+  set appName to item 2 of argv
+  set mountAlias to (POSIX file mountPath) as alias
+  tell application "Finder"
+    open mountAlias
+    set theWindow to container window of mountAlias
+    set current view of theWindow to icon view
+    set toolbar visible of theWindow to false
+    set statusbar visible of theWindow to false
+    set pathbar visible of theWindow to false
+    set sidebar width of theWindow to 0
+    set bounds of theWindow to {160, 120, 840, 586}
+    set icon size of (icon view options of theWindow) to 96
+    set arrangement of (icon view options of theWindow) to not arranged
+    set background picture of (icon view options of theWindow) to (POSIX file (mountPath & "/.background/background.png")) as alias
+    set position of item appName of mountAlias to {184, 207}
+    set position of item "Applications" of mountAlias to {496, 207}
+    set selection to {}
+    update mountAlias without registering applications
+  end tell
+  delay 2
+end run
+APPLESCRIPT
 
-rm -rf "$STAGE"
-
-echo "==> DMG created: $DMG_PATH"
-hdiutil verify "$DMG_PATH" >/dev/null
+hdiutil detach "$MOUNT_POINT" -quiet
+MOUNTED=0
+hdiutil convert "$RW_DMG" -quiet -format UDZO -imagekey zlib-level=9 -o "$FINAL_DMG"
+hdiutil verify "$FINAL_DMG" >/dev/null
+if [[ -e "$DMG_PATH" ]]; then cp -p "$DMG_PATH" "$DMG_PATH.previous.$(date +%Y%m%d-%H%M%S)"; fi
+mv -f "$FINAL_DMG" "$DMG_PATH"
 shasum -a 256 "$DMG_PATH" | tee "$DMG_PATH.sha256"
+echo "==> Branded DMG created: $DMG_PATH (minimum macOS $MIN_MACOS)"
 file "$DMG_PATH"

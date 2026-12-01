@@ -1,0 +1,25 @@
+{
+  "data": [
+    {
+      "name": "views",
+      "period": "day",
+      "title": "Views",
+      "description": "The number of times your content was played or displayed.",
+      "total_value": { "value": 400 }
+    },
+    {
+      "name": "likes",
+      "period": "day",
+      "title": "Likes",
+      "description": "The number of likes on your posts, reels, and videos.",
+      "total_value": { "value": 42 }
+    },
+    {
+      "name": "reach",
+      "period": "day",
+      "title": "Accounts reached",
+      "description": "Unique accounts that saw your content",
+      "total_value": { "value": 120 }
+    }
+  ]
+}

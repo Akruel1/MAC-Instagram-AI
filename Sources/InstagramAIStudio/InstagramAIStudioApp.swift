@@ -5,17 +5,32 @@ import BackendInterface
 import Core
 import DesignSystem
 
+@MainActor
 final class StudioAppDelegate: NSObject, NSApplicationDelegate {
+    let updateManager = UpdateManager()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         for window in NSApp.windows {
             window.makeKeyAndOrderFront(nil)
         }
+        updateManager.start()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+}
+
+private struct UpdateCommands: Commands {
+    @ObservedObject var updateManager: UpdateManager
+
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") { updateManager.checkForUpdates() }
+                .disabled(!updateManager.canCheckForUpdates)
+        }
     }
 }
 
@@ -51,6 +66,7 @@ struct InstagramAIStudioApp: App {
         }
         .defaultSize(width: 1280, height: 820)
         .commands {
+            UpdateCommands(updateManager: appDelegate.updateManager)
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .sidebar) {
                 Button("Overview") { model?.select(.overview) }
@@ -78,6 +94,7 @@ struct InstagramAIStudioApp: App {
         Settings {
             if let model {
                 SettingsView(model: model)
+                    .environmentObject(appDelegate.updateManager)
                     .preferredColorScheme(preferredScheme)
             } else {
                 ProgressView()

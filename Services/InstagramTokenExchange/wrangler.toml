@@ -1,0 +1,19 @@
+name = "instagram-ai-studio-token-exchange"
+main = "src/worker.js"
+compatibility_date = "2024-11-01"
+
+[vars]
+INSTAGRAM_APP_ID = "29012597965101326"
+UNIFIED_CONFIG_ID = "1696582119148070"
+UNIFIED_REDIRECT_URI = "https://instagram-ai-studio-token-exchange.tecca5864.workers.dev/oauth/callback"
+
+# Workers KV (Free plan) — create before first Unified deploy:
+#   npx wrangler kv namespace create OAUTH_SESSIONS
+# Then replace id/preview_id below. Do not deploy from this prep phase.
+[[kv_namespaces]]
+binding = "OAUTH_SESSIONS"
+id = "52c641ab89e74fcd837cb4c166efb003"
+preview_id = "52c641ab89e74fcd837cb4c166efb003"
+
+# Set secret separately (never commit; do not rotate in this phase):
+#   wrangler secret put INSTAGRAM_APP_SECRET

@@ -1,189 +1,183 @@
 import SwiftUI
 import DesignSystem
 import Persistence
-import Core
 
 struct OnboardingView: View {
+    private enum Step: Int, CaseIterable {
+        case profile, localData, accounts, ready
+
+        var title: String {
+            switch self {
+            case .profile: return "What should we call you?"
+            case .localData: return "Data and privacy"
+            case .accounts: return "Connect your accounts"
+            case .ready: return "You’re ready to work"
+            }
+        }
+
+        var subtitle: String {
+            switch self {
+            case .profile: return "Your display name appears in the sidebar and stays on this Mac."
+            case .localData: return "Instagram metrics are saved locally. Assistant sends requests to Claude when you use it."
+            case .accounts: return "Connect Claude for Assistant and Instagram to sync your metrics."
+            case .ready: return "You can finish setting up accounts in Settings and review local tools in Integrations."
+            }
+        }
+    }
+
     @Bindable var model: AppModel
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.studioPalette) private var palette
-    @State private var step = 0
+    @FocusState private var isNameFocused: Bool
+    @State private var step = Step.profile
+    @State private var showClaude = false
+    @State private var errorMessage: String?
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: StudioSpace.lg) {
             HStack {
-                brand
-                Spacer()
-                Button("Skip for now") {
-                    model.completeOnboarding()
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(palette.textTertiary)
-            }
-            .padding(24)
-
-            Spacer(minLength: 12)
-
-            VStack(alignment: .leading, spacing: 20) {
-                Text(title)
-                    .font(.system(size: 28, weight: .semibold))
+                Text("Instagram AI Studio")
+                    .font(StudioType.headline)
                     .foregroundStyle(palette.textPrimary)
-                Text(subtitle)
-                    .font(.system(size: 14))
-                    .foregroundStyle(palette.textSecondary)
-                    .frame(maxWidth: 480, alignment: .leading)
-
-                stepBody
+                Spacer()
+                StudioToolbarButton("Skip for now") { finish() }
             }
-            .padding(.horizontal, 48)
 
-            Spacer()
+            Divider()
 
-            HStack {
-                if step > 0 {
-                    Button("Back") { step -= 1 }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(palette.textSecondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: StudioSpace.md) {
+                    StudioSectionLabel("Step \(step.rawValue + 1) of \(Step.allCases.count)")
+                    WorkspaceHeader(title: step.title, status: step.subtitle)
+                    stepBody
+                    if let errorMessage {
+                        StudioInlineStatus(errorMessage, kind: .danger)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Divider()
+
+            HStack(spacing: StudioSpace.xs) {
+                if let previous = Step(rawValue: step.rawValue - 1) {
+                    StudioToolbarButton("Back", systemImage: "chevron.left") { move(to: previous) }
                 }
                 Spacer()
-                StudioToolbarButton(primaryTitle, isPrimary: true, isEnabled: canAdvance) {
+                StudioToolbarButton(step == .ready ? "Get started" : "Continue", isPrimary: true, isEnabled: canAdvance) {
                     advance()
                 }
+                .keyboardShortcut(.defaultAction)
             }
-            .padding(32)
         }
-        .frame(minWidth: 720, minHeight: 480)
+        .padding(StudioSpace.lg)
+        .frame(minWidth: 580, idealWidth: 700, minHeight: 480)
         .background(palette.bgBase)
         .studioPaletteEnvironment()
-    }
-
-    private var brand: some View {
-        HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(palette.accent)
-                .frame(width: 18, height: 18)
-            Text("Instagram AI Studio")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.textPrimary)
+        .sheet(isPresented: $showClaude) {
+            ClaudeSetupSheet(model: model)
         }
-    }
-
-    private var title: String {
-        switch step {
-        case 0: return "What should we call you?"
-        case 1: return "Local creative control"
-        case 2: return "Connect what you need"
-        default: return "You’re ready to work"
-        }
-    }
-
-    private var subtitle: String {
-        switch step {
-        case 0:
-            return "A friendly name for the sidebar. It stays on this Mac only — no account signup required."
-        case 1:
-            return "Ground analytics in observed Instagram data and use Claude only when configured. Studio video editing arrives in a future version."
-        case 2:
-            return "Connect accounts when you want Assistant or live metrics. Everything else works locally."
-        default:
-            return "Open Overview anytime. Finish remaining setup from Settings or Integrations."
-        }
+        .defaultFocus($isNameFocused, true)
     }
 
     private var canAdvance: Bool {
-        if step == 0 {
-            return DisplayNamePolicy.sanitize(model.displayNameDraft) != nil
-        }
-        return true
+        step != .profile || DisplayNamePolicy.sanitize(model.displayNameDraft) != nil
     }
 
     @ViewBuilder
     private var stepBody: some View {
         switch step {
-        case 0:
-            VStack(alignment: .leading, spacing: 10) {
-                TextField("Your name", text: $model.displayNameDraft)
+        case .profile:
+            StudioSettingsRow("Display name", subtitle: "You can change it later in Settings.") {
+                TextField("Display name", text: $model.displayNameDraft)
                     .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 320)
+                    .frame(width: 220)
+                    .focused($isNameFocused)
                     .onChange(of: model.displayNameDraft) { _, value in
                         if value.count > DisplayNamePolicy.maxLength {
                             model.displayNameDraft = String(value.prefix(DisplayNamePolicy.maxLength))
                         }
                     }
-                Text("You can change this later in Settings.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.textTertiary)
             }
-        case 1:
-            VStack(alignment: .leading, spacing: 10) {
-                bullet("Keychain for secrets, SQLite for local state")
-                bullet("Honest empty states when data isn’t available")
-                bullet("Studio is marked Coming soon — FFmpeg diagnostics stay available")
+        case .localData:
+            StudioSectionHeader("API keys", subtitle: "Stored in the macOS Keychain.")
+            StudioSectionHeader("Local tools", subtitle: "Check FFmpeg availability in Integrations. Studio is coming soon.")
+        case .accounts:
+            StudioIntegrationRow(
+                "FFmpeg",
+                subtitle: "Optional local video tooling",
+                systemImage: "film"
+            ) {
+                StudioInlineStatus(
+                    model.features.ffmpegAvailable ? "Detected" : "Missing",
+                    kind: model.features.ffmpegAvailable ? .success : .neutral
+                )
             }
-        case 2:
-            VStack(alignment: .leading, spacing: 12) {
-                statusRow("FFmpeg", ok: model.features.ffmpegAvailable, detail: model.features.ffmpegAvailable ? "Detected locally" : "Optional tooling via Integrations")
-                statusRow("Claude", ok: model.features.claudeConfigured, detail: model.features.claudeConfigured ? "Connected" : "Optional for Assistant") {
-                    model.claudeSetupPresented = true
+            StudioIntegrationRow("Claude", subtitle: "Assistant", systemImage: "bubble.left.and.bubble.right") {
+                if model.features.claudeConfigured {
+                    StudioInlineStatus("Connected", kind: .success)
+                } else {
+                    StudioToolbarButton("Connect Claude") { showClaude = true }
                 }
-                statusRow("Instagram", ok: model.instagramConnected, detail: model.instagramConnected ? "Connected" : "Optional for Analytics") {
-                    Task { await model.beginInstagramConnect() }
+            }
+            StudioIntegrationRow("Instagram", subtitle: instagramDetail, systemImage: "camera") {
+                if model.instagramConnectBusy {
+                    StudioInlineStatus("Waiting for browser…", kind: .neutral)
+                } else if model.instagramConnected {
+                    StudioInlineStatus("Connected", kind: .success)
+                } else {
+                    StudioToolbarButton(
+                        model.linkedAccount.tokenExpired ? "Reconnect Instagram" : "Connect Instagram",
+                        isPrimary: true
+                    ) {
+                        errorMessage = nil
+                        Task {
+                            await model.beginInstagramConnect()
+                            captureError()
+                        }
+                    }
                 }
             }
-        default:
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Suggested next step")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.textTertiary)
-                Text("Explore Overview, Assistant, Analytics, or Integrations.")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(palette.textPrimary)
-            }
+        case .ready:
+            EmptyView()
         }
     }
 
-    private var primaryTitle: String {
-        step < 3 ? "Continue" : "Get started"
+    private var instagramDetail: String {
+        if model.linkedAccount.tokenExpired { return "Previous access expired" }
+        return model.linkedAccount.username.map { "@\($0)" } ?? "Sync observed account metrics"
+    }
+
+    private func move(to destination: Step) {
+        step = destination
+        errorMessage = nil
+        isNameFocused = step == .profile
     }
 
     private func advance() {
-        if step == 0 {
+        if step == .profile {
             model.saveDisplayNameFromDraft()
-            guard model.services.hasConfiguredDisplayName() else { return }
+            guard !captureError(), model.services.hasConfiguredDisplayName() else { return }
         }
-        if step < 3 {
-            step += 1
+        if let next = Step(rawValue: step.rawValue + 1) {
+            move(to: next)
         } else {
-            model.completeOnboarding()
-            model.select(.overview)
+            finish(openOverview: true)
         }
     }
 
-    private func bullet(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Circle().fill(palette.accent).frame(width: 5, height: 5).padding(.top, 6)
-            Text(text)
-                .font(.system(size: 13))
-                .foregroundStyle(palette.textSecondary)
-        }
+    private func finish(openOverview: Bool = false) {
+        model.completeOnboarding()
+        guard !captureError() else { return }
+        if openOverview { model.select(.overview) }
+        dismiss()
     }
 
-    private func statusRow(_ title: String, ok: Bool, detail: String, action: (() -> Void)? = nil) -> some View {
-        HStack {
-            Circle().fill(ok ? palette.success : palette.textTertiary).frame(width: 7, height: 7)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(palette.textPrimary)
-                Text(detail).font(.system(size: 12)).foregroundStyle(palette.textTertiary)
-            }
-            Spacer()
-            if let action, !ok {
-                Button("Connect", action: action)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(palette.accent)
-                    .font(.system(size: 12, weight: .semibold))
-            }
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 8).strokeBorder(palette.border, lineWidth: 0.5))
+    @discardableResult
+    private func captureError() -> Bool {
+        guard let error = model.lastError else { return false }
+        errorMessage = error
+        model.lastError = nil
+        return true
     }
 }

@@ -38,9 +38,13 @@ final class InstagramTests: XCTestCase {
 
         let db = try DatabaseManager.inMemory()
         let repo = InstagramRepository(db: db)
-        try repo.upsertAccount(InstagramAccountRecord(id: "acc", username: "fixture"))
         let engine = AnalyticsEngine(repository: repo)
-        let observed = try engine.persistInsights(accountId: "acc", mediaId: nil, insights: insights, provenance: "fixture")
+        let observed = try engine.persistInsights(
+            account: InstagramAccountRecord(id: "acc", username: "fixture"),
+            media: nil,
+            insights: insights,
+            provenance: "fixture"
+        )
         XCTAssertEqual(observed.filter { $0.completeness == .complete }.count, 2)
 
         let report = try engine.buildReport(
@@ -71,11 +75,16 @@ final class InstagramTests: XCTestCase {
     func testEmptyInsightsAreMissingNotZero() throws {
         let db = try DatabaseManager.inMemory()
         let repo = InstagramRepository(db: db)
-        try repo.upsertAccount(InstagramAccountRecord(id: "acc", username: "u"))
         let engine = AnalyticsEngine(repository: repo)
-        let observed = try engine.persistInsights(accountId: "acc", mediaId: nil, insights: [], provenance: "api")
+        let observed = try engine.persistInsights(
+            account: InstagramAccountRecord(id: "acc", username: "u"),
+            media: nil,
+            insights: [],
+            provenance: "api"
+        )
         XCTAssertEqual(observed.first?.completeness, .missing)
         XCTAssertNil(observed.first?.value)
+        XCTAssertEqual(try repo.account(id: "acc")?.username, "u")
     }
 
     func testGraphClientFixture() async throws {

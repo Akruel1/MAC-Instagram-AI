@@ -13,8 +13,11 @@ public struct AppConfiguration: Sendable, Equatable {
     public var claudeAPIBaseURL: URL
     public var instagramGraphBaseURL: URL
     public var instagramOAuthBaseURL: URL
+    /// Legacy field — prefer `InstagramPublicConfig.appID`. Kept for tests/fixtures.
     public var metaAppID: String?
     public var metaRedirectURI: String
+    /// HTTPS endpoint that exchanges authorization codes using the server-held App Secret.
+    public var instagramTokenExchangeURL: URL?
     public var keychainService: String
 
     public init(
@@ -25,13 +28,15 @@ public struct AppConfiguration: Sendable, Equatable {
         logRetentionDays: Int = 30,
         tempMediaRetentionHours: Int = 72,
         defaultRequestTimeout: TimeInterval = 60,
-        claudeDefaultModel: String = "claude-sonnet-4-5",
+        /// Suggested default only — not guaranteed for every API key. Prefer Models API selection.
+        claudeDefaultModel: String = "claude-sonnet-5-5",
         claudeMaxTokens: Int = 4096,
         claudeAPIBaseURL: URL = URL(string: "https://api.anthropic.com")!,
         instagramGraphBaseURL: URL = URL(string: "https://graph.instagram.com")!,
-        instagramOAuthBaseURL: URL = URL(string: "https://api.instagram.com")!,
+        instagramOAuthBaseURL: URL = InstagramPublicConfig.authorizeURL,
         metaAppID: String? = nil,
-        metaRedirectURI: String = "http://127.0.0.1:8765/oauth/callback",
+        metaRedirectURI: String = InstagramPublicConfig.redirectURI,
+        instagramTokenExchangeURL: URL? = nil,
         keychainService: String = "com.instagramaistudio"
     ) {
         if let applicationSupportDirectory {
@@ -52,8 +57,18 @@ public struct AppConfiguration: Sendable, Equatable {
         self.claudeAPIBaseURL = claudeAPIBaseURL
         self.instagramGraphBaseURL = instagramGraphBaseURL
         self.instagramOAuthBaseURL = instagramOAuthBaseURL
-        self.metaAppID = metaAppID ?? ProcessInfo.processInfo.environment["META_APP_ID"]
+        // Public App ID is always the shipped InstagramPublicConfig value for end users.
+        // META_APP_ID env remains a test override only.
+        self.metaAppID = metaAppID ?? ProcessInfo.processInfo.environment["META_APP_ID"] ?? InstagramPublicConfig.appID
         self.metaRedirectURI = metaRedirectURI
+        if let instagramTokenExchangeURL {
+            self.instagramTokenExchangeURL = instagramTokenExchangeURL
+        } else if let env = ProcessInfo.processInfo.environment["INSTAGRAM_TOKEN_EXCHANGE_URL"],
+                  let url = URL(string: env) {
+            self.instagramTokenExchangeURL = url
+        } else {
+            self.instagramTokenExchangeURL = InstagramPublicConfig.bundledTokenExchangeURL
+        }
         self.keychainService = keychainService
     }
 
@@ -94,21 +109,43 @@ public struct ModelCatalog: Sendable, Equatable {
         self.defaultModel = defaultModel
     }
 
+    /// Local hints only — never treat these IDs as confirmed for the current API key.
     public static let `default` = ModelCatalog(
         availableModels: [
-            "claude-sonnet-4-5",
-            "claude-opus-4-5",
-            "claude-haiku-4-5"
+            "claude-sonnet-5-5",
+            "claude-sonnet-5",
+            "claude-sonnet-4-6",
+            "claude-opus-5-5",
+            "claude-haiku-5-5",
+            "claude-haiku-4-5-20251001",
+            "claude-sonnet-4-5-20250929",
+            "claude-sonnet-4-5"
         ],
-        defaultModel: "claude-sonnet-4-5"
+        defaultModel: "claude-sonnet-5-5"
     )
 
+    /// Resolves the model ID to send. Never substitutes a different model when the preferred ID is unknown —
+    /// unknown preferred IDs are returned as-is so the API can reject them explicitly.
     public func resolve(_ preferred: String?) throws -> String {
-        let model = preferred ?? defaultModel
-        guard availableModels.contains(model) || preferred != nil else {
-            throw AppError.configuration("Unknown model: \(model)")
+        let model = (preferred?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? defaultModel
+        if preferred == nil, !availableModels.contains(model) {
+            throw AppError.configuration(
+                "Default Claude model '\(model)' is not in the local catalog \(availableModels). Update AppConfiguration / ModelCatalog."
+            )
         }
-        // Allow configured overrides not in the default catalog (data-driven).
         return model
+    }
+
+    public func contains(_ model: String) -> Bool {
+        availableModels.contains(model)
+    }
+
+    /// Intersects a local hint list with Models API IDs. Empty remote list is not treated as confirmation.
+    public func confirmed(fromRemote remote: [String]) -> [String] {
+        let remoteSet = Set(remote)
+        let confirmedHints = availableModels.filter { remoteSet.contains($0) }
+        if !confirmedHints.isEmpty { return confirmedHints }
+        return remote
     }
 }

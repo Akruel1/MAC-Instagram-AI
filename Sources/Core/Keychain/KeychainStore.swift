@@ -13,7 +13,14 @@ public enum KeychainAccount {
     public static let instagramAccessToken = "instagram.access-token"
     public static let instagramRefreshToken = "instagram.refresh-token"
     public static let telegramBotToken = "telegram.bot-token"
+    public static let metaAppID = "meta.app-id"
     public static let metaAppSecret = "meta.app-secret"
+    /// Unified Login API credential id (not SUAT).
+    public static let unifiedCredentialID = "instagram.unified.credential-id"
+    /// Unified Login API credential secret (not SUAT).
+    public static let unifiedCredentialSecret = "instagram.unified.credential-secret"
+    /// Linked Unified account metadata JSON (ids/usernames only).
+    public static let unifiedAccountMeta = "instagram.unified.account-meta"
 }
 
 public struct KeychainSecretsStore: KeychainStore {

@@ -5,6 +5,7 @@ import Core
 public struct RootView: View {
     @Bindable var model: AppModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     public init(model: AppModel) {
         self.model = model
@@ -13,23 +14,19 @@ public struct RootView: View {
     public var body: some View {
         NavigationSplitView {
             SidebarView(model: model)
-                .navigationSplitViewColumnWidth(min: 188, ideal: 208, max: 248)
+                .navigationSplitViewColumnWidth(min: 188, ideal: StudioSpace.sidebarWidth, max: 248)
         } detail: {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(StudioPalette(scheme: colorScheme).bgBase)
+                .studioWorkspaceBackground()
         }
         .navigationSplitViewStyle(.balanced)
-        .studioPaletteEnvironment()
-        .background(StudioPalette(scheme: colorScheme).bgBase)
+        .background(StudioPalette(scheme: colorScheme, contrast: colorSchemeContrast).bgBase)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button {
+                StudioIconButton("Command Palette (⌘K)", systemImage: "magnifyingglass") {
                     model.commandPalettePresented = true
-                } label: {
-                    Image(systemName: "magnifyingglass")
                 }
-                .help("Command Palette (⌘K)")
                 .keyboardShortcut("k", modifiers: .command)
             }
         }
@@ -51,8 +48,9 @@ public struct RootView: View {
         }
         .sheet(item: $model.pendingApproval) { pending in
             ApprovalSheet(pending: pending) { decision in
-                model.resolveApproval(decision)
+                Task { await model.services.resolveApproval(id: pending.id, decision: decision) }
             }
+            .id(pending.id)
         }
         .sheet(isPresented: $model.showOnboarding) {
             OnboardingView(model: model)
@@ -72,6 +70,7 @@ public struct RootView: View {
         .onAppear { model.start() }
         .onDisappear { model.stop() }
         .frame(minWidth: StudioSpace.windowMinWidth, minHeight: StudioSpace.windowMinHeight)
+        .studioPaletteEnvironment()
     }
 
     @ViewBuilder
@@ -95,109 +94,99 @@ public struct RootView: View {
 private struct ComingSoonWorkspaceView: View {
     let title: String
     let message: String
-    @Environment(\.studioPalette) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(size: 26, weight: .semibold))
-                .foregroundStyle(palette.textPrimary)
-            Text(message)
-                .font(.system(size: 13))
-                .foregroundStyle(palette.textSecondary)
-                .frame(maxWidth: 420, alignment: .leading)
+        ContentColumn {
+            VStack(alignment: .leading, spacing: StudioSpace.sm) {
+                WorkspaceHeader(title: title)
+                StudioStatusPill("Coming soon")
+                Text(message)
+                    .font(StudioType.body)
+            }
         }
-        .padding(StudioSpace.xl)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.bgBase)
     }
 }
 
-private struct DiagnosticsSheet: View {
+struct DiagnosticsSheet: View {
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.studioPalette) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("Diagnostics")
-                    .font(.system(size: 16, weight: .semibold))
-                Spacer()
-                Button("Done") { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-            labeled("Database", model.diagnostics.databasePath)
-            labeled("macOS", model.diagnostics.system.macOSVersion)
-            labeled("Architecture", model.diagnostics.system.architecture)
-            labeled(
-                "Hermes",
-                model.diagnostics.hermes.installed
-                    ? (model.diagnostics.hermes.version ?? "Installed")
-                    : "Not installed"
-            )
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Tools")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.textSecondary)
-                ForEach(model.diagnostics.system.dependencies, id: \.id) { dep in
-                    HStack {
-                        Text(dep.displayName).foregroundStyle(palette.textPrimary)
-                        Spacer()
-                        Text(dep.available ? (dep.path ?? "Available") : "Missing")
-                            .font(StudioType.mono)
-                            .foregroundStyle(palette.textTertiary)
-                            .lineLimit(1)
+        StudioShellSheet(title: "Diagnostics") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: StudioSpace.xs) {
+                    valueRow("Database", model.diagnostics.databasePath)
+                    valueRow("macOS", model.diagnostics.system.macOSVersion)
+                    valueRow("Architecture", model.diagnostics.system.architecture)
+                    valueRow(
+                        "Hermes",
+                        model.diagnostics.hermes.installed
+                            ? (model.diagnostics.hermes.version ?? "Installed")
+                            : "Not installed"
+                    )
+                    Divider()
+                    StudioSectionHeader("Tools")
+                    ForEach(model.diagnostics.system.dependencies, id: \.id) { dependency in
+                        valueRow(
+                            dependency.displayName,
+                            dependency.available ? (dependency.path ?? "Available") : "Missing"
+                        )
                     }
-                    .font(.system(size: 12))
                 }
             }
-            Spacer(minLength: 0)
+        } actions: {
+            StudioToolbarButton("Done", isPrimary: true) { dismiss() }
+                .keyboardShortcut(.defaultAction)
         }
-        .padding(20)
-        .frame(width: 520, height: 380)
-        .background(palette.bgElevated)
-        .studioPaletteEnvironment()
+        .frame(width: 520, height: 400)
     }
 
-    private func labeled(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(palette.textTertiary)
+    private func valueRow(_ title: String, _ value: String) -> some View {
+        StudioSettingsRow(title) {
             Text(value)
                 .font(StudioType.mono)
-                .foregroundStyle(palette.textSecondary)
                 .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
 
-private struct ClaudeSetupSheet: View {
+struct ClaudeSetupSheet: View {
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.studioPalette) private var palette
+    @FocusState private var isKeyFocused: Bool
+    @State private var saveError: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Connect Claude")
-                .font(.system(size: 16, weight: .semibold))
+        StudioShellSheet(title: "Connect Claude") {
             Text("Your API key is stored in the macOS Keychain on this Mac.")
-                .font(.system(size: 12))
+                .font(StudioType.body)
                 .foregroundStyle(palette.textSecondary)
             SecureField("Anthropic API key", text: $model.claudeAPIKeyDraft)
                 .textFieldStyle(.roundedBorder)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }
-                Button("Save") { model.saveClaudeAPIKey() }
-                    .keyboardShortcut(.defaultAction)
+                .focused($isKeyFocused)
+            if let saveError {
+                StudioInlineStatus(saveError, kind: .danger)
             }
+        } actions: {
+            StudioToolbarButton("Cancel") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            StudioToolbarButton("Save", isPrimary: true) { save() }
+                .keyboardShortcut(.defaultAction)
         }
-        .padding(20)
-        .frame(width: 420)
-        .background(palette.bgElevated)
-        .studioPaletteEnvironment()
+        .frame(width: 440)
+        .defaultFocus($isKeyFocused, true)
+    }
+
+    private func save() {
+        model.saveClaudeAPIKey()
+        if let error = model.lastError {
+            saveError = error
+            model.lastError = nil
+        } else {
+            dismiss()
+        }
     }
 }
 
@@ -205,34 +194,68 @@ private struct ApprovalSheet: View {
     let pending: UIApprovalBroker.PendingApproval
     let onResolve: (ApprovalDecision) -> Void
     @Environment(\.studioPalette) private var palette
-    @Environment(\.dismiss) private var dismiss
+    @State private var resolved = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Approval required")
-                .font(.system(size: 16, weight: .semibold))
-            Text(pending.request.summary)
-                .font(.system(size: 13))
-                .foregroundStyle(palette.textSecondary)
+        StudioShellSheet(title: "Approval required") {
             Text("\(pending.request.category) · \(pending.request.action)")
-                .font(StudioType.caption)
-                .foregroundStyle(palette.textTertiary)
-            HStack {
+                .font(StudioType.callout)
+                .foregroundStyle(palette.textPrimary)
+            Text(pending.request.summary)
+                .font(StudioType.body)
+                .foregroundStyle(palette.textSecondary)
+            if !pending.request.details.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: StudioSpace.xs) {
+                        ForEach(pending.request.details.keys.sorted(), id: \.self) { label in
+                            StudioSettingsRow(label) {
+                                Text(pending.request.details[label, default: ""])
+                                    .font(StudioType.mono)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 140)
+            }
+        } actions: {
+            StudioToolbarButton("Deny", isEnabled: !resolved) { resolve(.denied) }
+                .keyboardShortcut(.cancelAction)
+            StudioToolbarButton("Approve", isPrimary: true, isEnabled: !resolved) { resolve(.approved) }
+        }
+        .frame(width: 440)
+        .interactiveDismissDisabled()
+        .onDisappear {
+            if !resolved { onResolve(.denied) }
+        }
+    }
+
+    private func resolve(_ decision: ApprovalDecision) {
+        guard !resolved else { return }
+        resolved = true
+        // The broker publishes the next request after resolving the current one.
+        onResolve(decision)
+    }
+}
+
+private struct StudioShellSheet<Content: View, Actions: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let actions: () -> Actions
+    var body: some View {
+        VStack(alignment: .leading, spacing: StudioSpace.md) {
+            StudioSectionHeader(title)
+            content()
+            Divider()
+            HStack(spacing: StudioSpace.xs) {
                 Spacer()
-                Button("Deny") {
-                    onResolve(.denied)
-                    dismiss()
-                }
-                Button("Approve") {
-                    onResolve(.approved)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
+                actions()
             }
         }
-        .padding(20)
-        .frame(width: 420)
-        .background(palette.bgElevated)
+        .padding(StudioSpace.lg)
+        .studioGlassSurface(cornerRadius: 0)
         .studioPaletteEnvironment()
     }
 }

@@ -26,11 +26,16 @@ public final class AppRuntime: @unchecked Sendable {
     public let preferences: AppPreferencesRepository
     public let instagramRepository: InstagramRepository
     public let analyticsEngine: AnalyticsEngine
+    /// Legacy Instagram Login OAuth (graph.instagram.com) — kept for migration compatibility.
     public let oauth: InstagramOAuthService
+    /// Instagram API with Unified Login (graph.facebook.com via Worker; SUAT stays server-side).
+    public let unifiedLogin: InstagramUnifiedLoginService
     public let ffmpegEngine: FFmpegEngine
     public private(set) var orchestrator: AIOrchestrator?
     public private(set) var features: FeatureAvailability
     public private(set) var initErrors: [String] = []
+    /// Real Anthropic client used for Models API discovery (never logs the API key).
+    private let claudeDiscoveryClient: ClaudeClient?
 
     private let eventContinuations = UnfairLockBox<[UUID: AsyncStream<BackendEvent>.Continuation]>([:])
     private let httpClient: HTTPClient
@@ -84,6 +89,7 @@ public final class AppRuntime: @unchecked Sendable {
             approvalBroker: self.approvalBroker
         )
         self.oauth = InstagramOAuthService(configuration: configuration, keychain: self.keychain, http: http)
+        self.unifiedLogin = InstagramUnifiedLoginService(configuration: configuration, keychain: self.keychain, http: http)
         self.ffmpegEngine = FFmpegEngine()
 
         let profile = dependencyManager.detectSystem()
@@ -92,9 +98,34 @@ public final class AppRuntime: @unchecked Sendable {
         features.pythonAvailable = profile.dependencies.first(where: { $0.id == "python" })?.available == true
         features.ffmpegAvailable = profile.dependencies.first(where: { $0.id == "ffmpeg" })?.available == true
         features.hermesAvailable = profile.dependencies.first(where: { $0.id == "hermes" })?.available == true
-        features.claudeConfigured = (try? self.keychain.hasSecret(account: KeychainAccount.anthropicAPIKey)) ?? false
-        features.instagramAuthenticated = (try? self.keychain.hasSecret(account: KeychainAccount.instagramAccessToken)) ?? false
+        features.claudeCredentialState = .loading
+        features.instagramCredentialState = .loading
+        do {
+            features.claudeConfigured = try self.keychain.hasSecret(account: KeychainAccount.anthropicAPIKey)
+            features.claudeCredentialState = features.claudeConfigured ? .configured : .notConfigured
+        } catch {
+            features.claudeConfigured = false
+            features.claudeCredentialState = Self.credentialState(for: error)
+            logger.error("Credential availability check failed", metadata: ["credential": "claude_api_key", "status": Self.safeKeychainStatus(error)])
+        }
+        features.metaAppConfigured = configuration.instagramTokenExchangeURL != nil
+            || InstagramPublicConfig.bundledTokenExchangeURL != nil
+        do {
+            let legacyAuth = try self.keychain.hasSecret(account: KeychainAccount.instagramAccessToken)
+            let unifiedID = try self.keychain.hasSecret(account: KeychainAccount.unifiedCredentialID)
+            let unifiedSecret = try self.keychain.hasSecret(account: KeychainAccount.unifiedCredentialSecret)
+            features.instagramAuthenticated = legacyAuth || (unifiedID && unifiedSecret)
+            features.instagramCredentialState = features.instagramAuthenticated ? .configured : .notConfigured
+        } catch {
+            features.instagramAuthenticated = false
+            features.instagramCredentialState = Self.credentialState(for: error)
+            logger.error("Credential availability check failed", metadata: ["credential": "instagram", "status": Self.safeKeychainStatus(error)])
+        }
         self.features = features
+
+        let discoveryClient = ClaudeClient(configuration: configuration, keychain: self.keychain, http: http)
+        self.claudeDiscoveryClient = discoveryClient
+        let client: any ClaudeAPIClient = claudeClient ?? discoveryClient
 
         let videoHandler = VideoJobHandler(
             engine: ffmpegEngine,
@@ -106,26 +137,34 @@ public final class AppRuntime: @unchecked Sendable {
             try? await jobCoordinator.recoverIncomplete()
         }
 
-        let client: any ClaudeAPIClient
-        if let claudeClient {
-            client = claudeClient
-        } else {
-            client = ClaudeClient(configuration: configuration, keychain: self.keychain, http: http)
-        }
-
-        let analyticsProvider: @Sendable (Int) async throws -> GroundedAnalyticsPayload = { [analyticsEngine, oauth] days in
-            guard let tokenSet = try await oauth.storedToken(), !tokenSet.isExpired else {
+        let analyticsProvider: @Sendable (Int) async throws -> GroundedAnalyticsPayload = { [analyticsEngine, oauth, unifiedLogin] days in
+            let unifiedProfile = try? await unifiedLogin.storedProfile()
+            let legacyToken = try? await oauth.storedToken()
+            let accountId = unifiedProfile?.instagramAccountID
+                ?? legacyToken?.userID
+                ?? "unknown"
+            let authenticated = (try? await unifiedLogin.isAuthenticated()) == true
+                || (legacyToken != nil && !(legacyToken?.isExpired ?? true))
+            guard authenticated else {
                 return GroundedAnalyticsPayload(
                     report: nil,
                     source: "keychain",
                     note: "NOT LIVE VERIFIED — credentials unavailable or expired"
                 )
             }
+            if let legacyToken, unifiedProfile == nil,
+               !legacyToken.permissions.isEmpty,
+               !legacyToken.permissions.contains(InstagramPublicConfig.insightsScope) {
+                return GroundedAnalyticsPayload(
+                    report: nil,
+                    source: "keychain",
+                    note: "NOT LIVE VERIFIED — missing \(InstagramPublicConfig.insightsScope); metrics are not fabricated"
+                )
+            }
             let end = Date()
             let start = Calendar.current.date(byAdding: .day, value: -days, to: end) ?? end
-            // Prefer persisted metrics; do not fabricate. Live Graph sync is a separate explicit step.
             let report = try? analyticsEngine.buildReport(
-                accountId: tokenSet.userID ?? "unknown",
+                accountId: accountId,
                 periodStart: start,
                 periodEnd: end,
                 expectedMetrics: ["reach", "views", "likes", "comments", "saves", "shares"]
@@ -134,10 +173,37 @@ public final class AppRuntime: @unchecked Sendable {
                 report: report,
                 source: "sqlite+keychain",
                 note: report == nil || (report?.observedMetrics.isEmpty ?? true)
-                    ? "NOT LIVE VERIFIED — no persisted metrics; live Graph sync required"
-                    : "Observed metrics from local store"
+                    ? "NOT LIVE VERIFIED — no persisted metrics for \(accountId); live Graph sync required"
+                    : "Observed metrics from local store for \(accountId)"
             )
         }
+
+        let remoteModels: (@Sendable () async throws -> [String])? = {
+            // Only enforce live catalog when chatting through the real Anthropic client.
+            // Injected fixture clients skip remote validation.
+            if claudeClient != nil { return nil }
+            return { [discoveryClient] in
+                try await discoveryClient.listModelIDs()
+            }
+        }()
+
+        let unified = self.unifiedLogin
+        let intelligenceClient = InstagramUnifiedAPIClient(
+            configuration: configuration,
+            http: http,
+            credentialProvider: { try await unified.credentialHeaders() },
+            defaultAccountIDProvider: {
+                guard let id = try await unified.storedProfile()?.instagramAccountID else {
+                    throw AppError.authentication("Instagram account ID missing — reconnect Unified Login")
+                }
+                return id
+            }
+        )
+        let intelligence = InstagramIntelligenceService(
+            client: intelligenceClient,
+            repository: instagramRepository,
+            analytics: analyticsEngine
+        )
 
         self.orchestrator = AIOrchestrator(
             client: client,
@@ -147,10 +213,12 @@ public final class AppRuntime: @unchecked Sendable {
             configuration: configuration,
             analyticsProvider: analyticsProvider,
             videoPlanner: { request in
-                // Typed plan stub: LLM cannot pass raw ffmpeg args.
+                // Typed plan stub: LLM cannot pass raw ffmpeg args. Unchanged by Instagram intelligence work.
                 _ = request
                 return VideoEditPlan(operations: [], requiresApproval: true)
-            }
+            },
+            instagramIntelligence: intelligence,
+            remoteModelIDsProvider: remoteModels
         )
 
         container.registerSingleton(AppConfiguration.self, instance: configuration)
@@ -214,9 +282,28 @@ public final class AppRuntime: @unchecked Sendable {
     }
 
     public func clearInstagramCredentials() async throws {
+        try await unifiedLogin.clearCredentials()
         try await oauth.clearTokens()
         features.instagramAuthenticated = false
         publish(.featureAvailability(features))
+    }
+
+    /// Connect via Instagram Unified Login (default). SUAT never enters the client.
+    @discardableResult
+    public func connectInstagram(openURL: @escaping @Sendable (URL) -> Void) async throws -> InstagramUnifiedLoginService.LinkedProfile {
+        let profile = try await unifiedLogin.authorizeInteractively(openURL: openURL)
+        features.instagramAuthenticated = true
+        publish(.featureAvailability(features))
+        return profile
+    }
+
+    /// Legacy Instagram Login flow (loopback + client-held user token). Isolated for migration rollback tests.
+    @discardableResult
+    public func connectInstagramLegacy(openURL: @escaping @Sendable (URL) -> Void) async throws -> InstagramTokenSet {
+        let token = try await oauth.authorizeInteractively(openURL: openURL)
+        features.instagramAuthenticated = true
+        publish(.featureAvailability(features))
+        return token
     }
 
     public func setOnboardingCompleted(_ value: Bool) throws {
@@ -230,27 +317,69 @@ public final class AppRuntime: @unchecked Sendable {
 
     public func linkedInstagramAccount() async -> LinkedInstagramAccountDTO {
         do {
+            if try await unifiedLogin.isAuthenticated(),
+               let profile = try await unifiedLogin.storedProfile() {
+                return LinkedInstagramAccountDTO(
+                    userID: profile.instagramAccountID,
+                    username: profile.username,
+                    authenticated: true,
+                    tokenExpired: false,
+                    permissions: InstagramUnifiedConfig.expectedPermissions,
+                    note: profile.username.map { "@\($0) · Unified Login" } ?? "Connected · Unified Login"
+                )
+            }
+
             guard let token = try await oauth.storedToken() else {
                 return LinkedInstagramAccountDTO(
                     userID: nil,
+                    username: nil,
                     authenticated: false,
                     tokenExpired: false,
-                    note: "No Instagram credentials in Keychain"
+                    permissions: [],
+                    note: "Instagram not connected"
                 )
             }
+            var username = token.username
+            var userID = token.userID
+            if (username == nil || userID == nil), !token.isExpired {
+                let oauth = self.oauth
+                let client = InstagramGraphClient(
+                    configuration: configuration,
+                    http: httpClient,
+                    tokenProvider: {
+                        guard let t = try await oauth.storedToken()?.accessToken else {
+                            throw AppError.authentication("Instagram token missing")
+                        }
+                        return t
+                    }
+                )
+                if let me = try? await client.fetchMe() {
+                    username = me.username
+                    userID = me.id
+                    try? await oauth.updateStoredProfile(
+                        userID: me.id,
+                        username: me.username,
+                        permissions: token.permissions
+                    )
+                }
+            }
             return LinkedInstagramAccountDTO(
-                userID: token.userID,
+                userID: userID,
+                username: username,
                 authenticated: true,
                 tokenExpired: token.isExpired,
+                permissions: token.permissions,
                 note: token.isExpired
-                    ? "Token present but expired — reconnect required"
-                    : "Credentials present in Keychain (live Graph not verified on this call)"
+                    ? "Token expired — reconnect Instagram"
+                    : (username.map { "@\($0) · Legacy Login" } ?? "Connected · Legacy Login")
             )
         } catch {
             return LinkedInstagramAccountDTO(
                 userID: nil,
+                username: nil,
                 authenticated: false,
                 tokenExpired: false,
+                permissions: [],
                 note: "Keychain read failed: \(error.localizedDescription)"
             )
         }
@@ -258,80 +387,204 @@ public final class AppRuntime: @unchecked Sendable {
 
     public func syncInstagramAnalytics(days: Int = 7) async -> AnalyticsSyncResultDTO {
         do {
-            guard let token = try await oauth.storedToken(), !token.isExpired else {
-                return AnalyticsSyncResultDTO(
-                    success: false,
-                    accountId: nil,
-                    persistedCount: 0,
-                    note: "NOT LIVE VERIFIED — credentials unavailable or expired; Graph sync skipped"
-                )
+            if try await unifiedLogin.isAuthenticated() {
+                return try await syncUnifiedAnalytics()
             }
-            let accountId = token.userID ?? "me"
-            let oauth = self.oauth
-            let client = InstagramGraphClient(
-                configuration: configuration,
-                http: httpClient,
-                tokenProvider: {
-                    guard let t = try await oauth.storedToken()?.accessToken else {
-                        throw AppError.authentication("Instagram token missing")
-                    }
-                    return t
-                }
-            )
-            let me: InstagramAccountDTO
-            if token.userID == nil {
-                me = try await client.fetchMe()
-            } else {
-                me = InstagramAccountDTO(id: accountId, username: accountId)
-            }
-            let insights = try await client.fetchAccountInsights(
-                userID: me.id,
-                metrics: ["reach", "views", "likes", "comments", "saves", "shares"],
-                period: "day"
-            )
-            let observed = try analyticsEngine.persistInsights(
-                accountId: me.id,
-                mediaId: nil,
-                insights: insights,
-                provenance: "instagram.graph.live"
-            )
-            publish(.diagnostic("Analytics sync persisted \(observed.count) metrics for \(me.id)"))
-            return AnalyticsSyncResultDTO(
-                success: true,
-                accountId: me.id,
-                persistedCount: observed.count,
-                note: "Live Graph sync completed — verify metrics completeness in Analytics"
-            )
+            return try await syncLegacyAnalytics()
         } catch {
+            let message = error.localizedDescription
+            let note: String
+            if message.localizedCaseInsensitiveContains("permission")
+                || message.localizedCaseInsensitiveContains("(#10)")
+                || message.localizedCaseInsensitiveContains("oauth")
+                || message.localizedCaseInsensitiveContains("revoked") {
+                note = "Instagram API denied insights access. Check permissions — metrics are not fabricated. (\(message))"
+            } else {
+                note = "Graph sync failed: \(message)"
+            }
             return AnalyticsSyncResultDTO(
                 success: false,
                 accountId: nil,
                 persistedCount: 0,
-                note: "Graph sync failed: \(error.localizedDescription)"
+                note: note
             )
         }
     }
 
-    public func chatMessages(conversationId: String) throws -> [ChatMessageDTO] {
-        try conversations.messages(conversationId: conversationId).map { message in
-            let text: String
-            if let data = message.contentJSON.data(using: .utf8),
-               let blocks = try? JSONDecoder().decode([ClaudeContentBlock].self, from: data) {
-                text = blocks.compactMap {
-                    if case .text(let t) = $0 { return t }
-                    return nil
-                }.joined()
-            } else {
-                text = message.contentJSON
-            }
-            return ChatMessageDTO(
-                id: message.id,
-                conversationId: message.conversationId,
-                role: message.role,
-                text: text,
-                createdAt: message.createdAt
+    private func syncUnifiedAnalytics() async throws -> AnalyticsSyncResultDTO {
+        let unified = self.unifiedLogin
+        guard let profile = try await unified.storedProfile(),
+              let accountId = profile.instagramAccountID else {
+            return AnalyticsSyncResultDTO(
+                success: false,
+                accountId: nil,
+                persistedCount: 0,
+                note: "NOT LIVE VERIFIED — Unified Login profile incomplete; reconnect Instagram"
             )
         }
+        let client = InstagramUnifiedAPIClient(
+            configuration: configuration,
+            http: httpClient,
+            credentialProvider: { try await unified.credentialHeaders() },
+            defaultAccountIDProvider: {
+                guard let id = try await unified.storedProfile()?.instagramAccountID else {
+                    throw AppError.authentication("Instagram account ID missing")
+                }
+                return id
+            }
+        )
+        let me = try await client.fetchProfessionalAccount(accountID: accountId)
+        let account = InstagramAccountRecord(
+            id: me.id,
+            username: me.username,
+            accountType: me.accountType ?? InstagramUnifiedFields.unknownAccountType
+        )
+        let insights = try await client.fetchAccountInsights(
+            accountID: me.id,
+            metrics: ["reach", "views", "likes", "comments", "saves", "shares"],
+            period: "day"
+        )
+        // Parent account must exist before instagram_metrics.account_id FK insert.
+        let observed = try analyticsEngine.persistInsights(
+            account: account,
+            media: nil,
+            insights: insights,
+            provenance: "instagram.unified.graph.facebook"
+        )
+        publish(.diagnostic("Unified analytics sync persisted \(observed.count) metrics for \(me.id)"))
+        return AnalyticsSyncResultDTO(
+            success: true,
+            accountId: me.id,
+            persistedCount: observed.count,
+            note: "Live Unified Graph sync completed — verify metrics completeness in Analytics"
+        )
+    }
+
+    private func syncLegacyAnalytics() async throws -> AnalyticsSyncResultDTO {
+        guard let token = try await oauth.storedToken(), !token.isExpired else {
+            return AnalyticsSyncResultDTO(
+                success: false,
+                accountId: nil,
+                persistedCount: 0,
+                note: "NOT LIVE VERIFIED — credentials unavailable or expired; Graph sync skipped"
+            )
+        }
+        let accountId = token.userID ?? "me"
+        let oauth = self.oauth
+        let client = InstagramGraphClient(
+            configuration: configuration,
+            http: httpClient,
+            tokenProvider: {
+                guard let t = try await oauth.storedToken()?.accessToken else {
+                    throw AppError.authentication("Instagram token missing")
+                }
+                return t
+            }
+        )
+        let me: InstagramAccountDTO
+        if token.userID == nil {
+            me = try await client.fetchMe()
+        } else {
+            me = InstagramAccountDTO(id: accountId, username: accountId)
+        }
+        let hasInsightsPermission = token.permissions.isEmpty
+            || token.permissions.contains(InstagramPublicConfig.insightsScope)
+        guard hasInsightsPermission else {
+            return AnalyticsSyncResultDTO(
+                success: false,
+                accountId: me.id,
+                persistedCount: 0,
+                note: "Missing permission \(InstagramPublicConfig.insightsScope). Reconnect Instagram after Meta grants Insights access — metrics are not fabricated."
+            )
+        }
+        let insights = try await client.fetchAccountInsights(
+            userID: me.id,
+            metrics: ["reach", "views", "likes", "comments", "saves", "shares"],
+            period: "day"
+        )
+        let account = InstagramAccountRecord(
+            id: me.id,
+            username: me.username,
+            accountType: me.accountType
+        )
+        // Parent account must exist before instagram_metrics.account_id FK insert.
+        let observed = try analyticsEngine.persistInsights(
+            account: account,
+            media: nil,
+            insights: insights,
+            provenance: "instagram.graph.live"
+        )
+        publish(.diagnostic("Analytics sync persisted \(observed.count) metrics for \(me.id)"))
+        return AnalyticsSyncResultDTO(
+            success: true,
+            accountId: me.id,
+            persistedCount: observed.count,
+            note: "Live Graph sync completed — verify metrics completeness in Analytics"
+        )
+    }
+
+    public func chatMessages(conversationId: String) throws -> [ChatMessageDTO] {
+        try conversations.messages(conversationId: conversationId).map { message in
+            Self.mapChatMessage(message)
+        }
+    }
+
+    static func mapChatMessage(_ message: MessageRecord) -> ChatMessageDTO {
+        let blocks: [ClaudeContentBlock]
+        if let data = message.contentJSON.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([ClaudeContentBlock].self, from: data) {
+            blocks = decoded
+        } else {
+            blocks = []
+        }
+
+        let textParts = blocks.compactMap { block -> String? in
+            if case .text(let t) = block { return t }
+            return nil
+        }
+        let text = textParts.joined()
+
+        let toolNames = blocks.compactMap { block -> String? in
+            if case .toolUse(_, let name, _) = block { return name }
+            return nil
+        }
+        let toolResults = blocks.compactMap { block -> String? in
+            if case .toolResult(_, let content, let isError) = block {
+                let prefix = isError ? "Tool error" : "Tool result"
+                let clipped = content.count > 280 ? String(content.prefix(280)) + "…" : content
+                return "\(prefix): \(clipped)"
+            }
+            return nil
+        }
+
+        let summary: String?
+        if message.role == "assistant", text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !toolNames.isEmpty {
+            summary = "Used tool: \(toolNames.joined(separator: ", "))"
+        } else if message.role == "tool", !toolResults.isEmpty {
+            summary = toolResults.joined(separator: "\n")
+        } else if !toolNames.isEmpty {
+            summary = "Used tool: \(toolNames.joined(separator: ", "))"
+        } else {
+            summary = nil
+        }
+
+        let displayText: String
+        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            displayText = text
+        } else if message.role == "tool" {
+            displayText = summary ?? ""
+        } else {
+            displayText = text
+        }
+
+        return ChatMessageDTO(
+            id: message.id,
+            conversationId: message.conversationId,
+            role: message.role,
+            text: displayText,
+            createdAt: message.createdAt,
+            toolSummary: summary
+        )
     }
 
     public func recentJobs(limit: Int = 12) async throws -> [RecentJobDTO] {
@@ -352,14 +605,43 @@ public final class AppRuntime: @unchecked Sendable {
         try await ffmpegEngine.inspect(path: path)
     }
 
+    private static func safeKeychainStatus(_ error: Error) -> String {
+        let description = error.localizedDescription
+        return description.range(of: #"-?\d+"#, options: .regularExpression) != nil ? description : "unknown"
+    }
+
+    private static func credentialState(for error: Error) -> CredentialAvailability {
+        let text = error.localizedDescription.lowercased()
+        return text.contains("-25308") || text.contains("-25293") ? .accessDenied : .error
+    }
+
     public func refreshFeatureFlags() {
         let profile = dependencyManager.detectSystem()
         features.nodeAvailable = profile.dependencies.first(where: { $0.id == "node" })?.available == true
         features.pythonAvailable = profile.dependencies.first(where: { $0.id == "python" })?.available == true
         features.ffmpegAvailable = profile.dependencies.first(where: { $0.id == "ffmpeg" })?.available == true
         features.hermesAvailable = profile.dependencies.first(where: { $0.id == "hermes" })?.available == true
-        features.claudeConfigured = (try? keychain.hasSecret(account: KeychainAccount.anthropicAPIKey)) ?? false
-        features.instagramAuthenticated = (try? keychain.hasSecret(account: KeychainAccount.instagramAccessToken)) ?? false
+        do {
+            features.claudeConfigured = try keychain.hasSecret(account: KeychainAccount.anthropicAPIKey)
+            features.claudeCredentialState = features.claudeConfigured ? .configured : .notConfigured
+        } catch {
+            features.claudeConfigured = false
+            features.claudeCredentialState = Self.credentialState(for: error)
+            logger.error("Credential availability check failed", metadata: ["credential": "claude_api_key", "status": Self.safeKeychainStatus(error)])
+        }
+        features.metaAppConfigured = configuration.instagramTokenExchangeURL != nil
+            || InstagramPublicConfig.bundledTokenExchangeURL != nil
+        do {
+            let legacyAuth = try keychain.hasSecret(account: KeychainAccount.instagramAccessToken)
+            let unifiedID = try keychain.hasSecret(account: KeychainAccount.unifiedCredentialID)
+            let unifiedSecret = try keychain.hasSecret(account: KeychainAccount.unifiedCredentialSecret)
+            features.instagramAuthenticated = legacyAuth || (unifiedID && unifiedSecret)
+            features.instagramCredentialState = features.instagramAuthenticated ? .configured : .notConfigured
+        } catch {
+            features.instagramAuthenticated = false
+            features.instagramCredentialState = Self.credentialState(for: error)
+            logger.error("Credential availability check failed", metadata: ["credential": "instagram", "status": Self.safeKeychainStatus(error)])
+        }
         publish(.featureAvailability(features))
     }
 
@@ -367,9 +649,55 @@ public final class AppRuntime: @unchecked Sendable {
         guard let orchestrator else {
             throw AppError.configuration("Orchestrator unavailable")
         }
-        let result = try await orchestrator.handleUserMessage(conversationId: conversationId, text: text, model: model)
+        let preferred = try? preferences.getString(AppPreferenceKey.claudePreferredModel)
+        // Preferred default applies only to new conversations unless caller overrides.
+        let effectiveModel: String?
+        if model != nil {
+            effectiveModel = model
+        } else if conversationId == nil {
+            effectiveModel = preferred
+        } else {
+            effectiveModel = nil
+        }
+        let result = try await orchestrator.handleUserMessage(
+            conversationId: conversationId,
+            text: text,
+            model: effectiveModel
+        )
         publish(.chatDelta(conversationId: result.conversationId, text: result.assistantText))
         return result
+    }
+
+    /// Lists model IDs from Anthropic Models API for the current Keychain key. Does not call Messages.
+    public func listClaudeModelIDs() async throws -> [String] {
+        guard let claudeDiscoveryClient else {
+            throw AppError.configuration("Claude discovery client unavailable")
+        }
+        guard features.claudeConfigured || ((try? keychain.hasSecret(account: KeychainAccount.anthropicAPIKey)) ?? false) else {
+            throw AppError.authentication("Anthropic API key not found in Keychain")
+        }
+        return try await claudeDiscoveryClient.listModelIDs()
+    }
+
+    public func preferredClaudeModel() -> String {
+        if let stored = try? preferences.getString(AppPreferenceKey.claudePreferredModel),
+           !stored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return stored
+        }
+        return configuration.claudeDefaultModel
+    }
+
+    public func setPreferredClaudeModel(_ model: String) throws {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw AppError.validation("Claude model ID must not be empty")
+        }
+        try preferences.setString(AppPreferenceKey.claudePreferredModel, trimmed)
+    }
+
+    /// Changes the conversation model while keeping message history.
+    public func updateConversationModel(conversationId: String, model: String) throws {
+        try conversations.updateModel(conversationId: conversationId, model: model)
     }
 
     public func shutdown() async {

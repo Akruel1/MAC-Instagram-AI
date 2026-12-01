@@ -12,6 +12,7 @@ import Instagram
 import Video
 import AI
 import MCP
+import DesignSystem
 
 @MainActor
 @Observable
@@ -100,6 +101,7 @@ public final class AppModel {
     public var diagnostics: DiagnosticsDTO
     public var linkedAccount: LinkedInstagramAccountDTO
     public var recentJobs: [RecentJobDTO] = []
+    public var isRestoringState = true
     public var lastError: String?
     public var isLoadingOverview = false
     public var isRefreshing = false
@@ -107,6 +109,7 @@ public final class AppModel {
     public var diagnosticsPresented = false
     public var claudeSetupPresented = false
     public var claudeAPIKeyDraft = ""
+    public var instagramConnectBusy = false
     public var showOnboarding: Bool
     public var showDisplayNamePrompt = false
     public var donatePresented = false
@@ -126,6 +129,11 @@ public final class AppModel {
     public var chatMessages: [ChatMessageDTO] = []
     public var chatDraft = ""
     public var chatBusy = false
+    public var claudeAvailableModels: [String] = []
+    public var claudePreferredModel: String = ModelCatalog.default.defaultModel
+    public var claudeModelsLoading = false
+    public var claudeModelsNote: String?
+    public var conversationModelPickerNeeded = false
 
     // Studio
     public var studioMediaURL: URL?
@@ -200,8 +208,10 @@ public final class AppModel {
         )
         self.linkedAccount = LinkedInstagramAccountDTO(
             userID: nil,
+            username: nil,
             authenticated: runtime.features.instagramAuthenticated,
             tokenExpired: false,
+            permissions: [],
             note: runtime.features.instagramAuthenticated ? "Connected" : "Not connected"
         )
         self.mcpIntegrations = services.mcpReviewedIntegrations()
@@ -365,6 +375,7 @@ public final class AppModel {
         }.value
         linkedAccount = await services.linkedInstagramAccount()
         hermesStatus = services.hermesStatus()
+        isRestoringState = false
     }
 
     public func reloadJobs() async {
@@ -429,12 +440,39 @@ public final class AppModel {
     }
 
     public func beginInstagramConnect() async {
+        guard !instagramConnectBusy else { return }
+        instagramConnectBusy = true
+        defer { instagramConnectBusy = false }
         do {
-            let url = try await services.beginInstagramOAuth()
-            NSWorkspace.shared.open(url)
+            try await services.connectInstagram { url in
+                NSWorkspace.shared.open(url)
+            }
+            await refreshSnapshot()
+            linkedAccount = await services.linkedInstagramAccount()
+        } catch is CancellationError {
+            // User closed the flow.
         } catch {
-            lastError = "Instagram sign-in isn’t configured yet. Add Meta app credentials, then try again."
+            lastError = friendlyInstagramError(error)
         }
+    }
+
+    private func friendlyInstagramError(_ error: Error) -> String {
+        let text = error.localizedDescription
+        if text.localizedCaseInsensitiveContains("denied") {
+            return "Instagram authorization was cancelled."
+        }
+        if text.localizedCaseInsensitiveContains("state") {
+            return "Instagram sign-in failed a security check. Please try again."
+        }
+        if text.localizedCaseInsensitiveContains("OAuthException")
+            || text.localizedCaseInsensitiveContains("redirect_uri")
+            || text.localizedCaseInsensitiveContains("36008") {
+            return "Instagram token exchange failed (OAuth). Try Connect again. If it repeats, the Meta App Secret or Redirect URI may not match the App Dashboard."
+        }
+        if text.localizedCaseInsensitiveContains("exchange") || text.localizedCaseInsensitiveContains("token exchange") {
+            return "Could not complete Instagram sign-in with the exchange service. Try again later."
+        }
+        return text
     }
 
     public func resolveApproval(_ decision: ApprovalDecision) {
@@ -487,34 +525,127 @@ public final class AppModel {
     public func loadConversations() async {
         do {
             conversations = try services.listConversations()
+            claudePreferredModel = services.preferredClaudeModel()
             if selectedConversationId == nil {
                 selectedConversationId = conversations.first?.id
             }
             if let id = selectedConversationId {
                 chatMessages = try services.chatMessages(conversationId: id)
             }
+            refreshConversationModelAvailability()
         } catch {
             lastError = error.localizedDescription
         }
     }
 
+    public func refreshClaudeModels() async {
+        guard features.claudeConfigured else {
+            claudeAvailableModels = []
+            claudeModelsNote = "Add an Anthropic API key to load models available for that key."
+            return
+        }
+        claudeModelsLoading = true
+        defer { claudeModelsLoading = false }
+        do {
+            let remote = try await services.listClaudeModelIDs()
+            if remote.isEmpty {
+                claudeAvailableModels = []
+                claudeModelsNote = "Models API returned an empty catalog for this key."
+            } else {
+                claudeAvailableModels = ModelCatalog.default.confirmed(fromRemote: remote)
+                if claudeAvailableModels.isEmpty {
+                    claudeAvailableModels = remote
+                }
+                claudeModelsNote = "Confirmed via Models API (\(claudeAvailableModels.count) shown)."
+            }
+            claudePreferredModel = services.preferredClaudeModel()
+            if !claudeAvailableModels.contains(claudePreferredModel), let first = claudeAvailableModels.first {
+                // Do not auto-switch preference — only surface that selection is needed.
+                claudeModelsNote = "Preferred model '\(claudePreferredModel)' is not in the confirmed catalog. Pick one below. Example: \(first)."
+            }
+            refreshConversationModelAvailability()
+        } catch {
+            claudeAvailableModels = []
+            claudeModelsNote = error.localizedDescription
+            // Never include secrets in UI error paths; localizedDescription must stay key-free.
+        }
+    }
+
+    public func setPreferredClaudeModel(_ model: String) {
+        do {
+            try services.setPreferredClaudeModel(model)
+            claudePreferredModel = services.preferredClaudeModel()
+            claudeModelsNote = "Preferred model saved for new conversations: \(model)"
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func updateSelectedConversationModel(_ model: String) {
+        guard let id = selectedConversationId else { return }
+        do {
+            try services.updateConversationModel(conversationId: id, model: model)
+            conversationModelPickerNeeded = false
+            awaitLoadConversationsPreservingSelection(id)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    private func awaitLoadConversationsPreservingSelection(_ id: String) {
+        Task {
+            await loadConversations()
+            selectedConversationId = id
+            chatMessages = (try? services.chatMessages(conversationId: id)) ?? []
+            refreshConversationModelAvailability()
+        }
+    }
+
+    public func refreshConversationModelAvailability() {
+        guard let id = selectedConversationId,
+              let conversation = conversations.first(where: { $0.id == id }) else {
+            conversationModelPickerNeeded = false
+            return
+        }
+        if claudeAvailableModels.isEmpty {
+            conversationModelPickerNeeded = false
+            return
+        }
+        conversationModelPickerNeeded = !claudeAvailableModels.contains(conversation.model)
+    }
+
     public func sendChat() async {
         let text = chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard ChatComposerKeyPolicy.canSubmit(draft: chatDraft, isBusy: chatBusy, isComposing: false) else { return }
         guard features.claudeConfigured else {
             lastError = "Connect Claude before chatting. No replies are fabricated."
             return
         }
+        if conversationModelPickerNeeded {
+            lastError = "This conversation’s model is unavailable for your API key. Choose an available model first — history is kept."
+            return
+        }
         chatBusy = true
+        // Clear immediately so Enter cannot double-submit the same draft.
+        chatDraft = ""
         defer { chatBusy = false }
         do {
             let result = try await services.sendChat(conversationId: selectedConversationId, text: text)
-            chatDraft = ""
             selectedConversationId = result.conversationId
             await loadConversations()
             chatMessages = try services.chatMessages(conversationId: result.conversationId)
+                .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || $0.toolSummary != nil }
         } catch {
+            // Restore draft on failure so the user does not lose typed content.
+            if chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                chatDraft = text
+            }
             lastError = error.localizedDescription
+            let lower = error.localizedDescription.lowercased()
+            if lower.contains("not available") || lower.contains("not found") || lower.contains("select an available model") {
+                conversationModelPickerNeeded = true
+                await refreshClaudeModels()
+            }
         }
     }
 
