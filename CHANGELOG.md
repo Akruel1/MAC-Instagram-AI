@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 — 2026-12-02
+
+- Added a subtle application version indicator in the sidebar.
+- First production update delivered through Sparkle.
+- No changes to existing Instagram integrations, AI configuration or user data storage.
+
 ## 0.4.0 — 2026-11-18
 
 ### Added

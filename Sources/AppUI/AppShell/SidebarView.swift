@@ -2,6 +2,16 @@ import SwiftUI
 import DesignSystem
 import Core
 
+enum SidebarVersionLabel {
+    static func value(from infoDictionary: [String: Any]) -> String? {
+        guard let version = infoDictionary["CFBundleShortVersionString"] as? String,
+              !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return version
+    }
+}
+
 struct SidebarView: View {
     @Bindable var model: AppModel
     @Environment(\.studioPalette) private var palette
@@ -36,6 +46,17 @@ struct SidebarView: View {
                 model.donatePresented = true
             }
             .padding(.horizontal, StudioSpace.sm)
+
+            if let version = SidebarVersionLabel.value(from: Bundle.main.infoDictionary ?? [:]) {
+                Text("v\(version)")
+                    .font(StudioType.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, StudioSpace.md)
+                    .padding(.top, StudioSpace.xs)
+                    .accessibilityLabel("Version \(version)")
+            }
         }
         .padding(.bottom, StudioSpace.sm)
         .frame(maxWidth: .infinity)

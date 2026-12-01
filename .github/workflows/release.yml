@@ -233,14 +233,17 @@ jobs:
           retention-days: 14
 
   publish:
-    name: Publish GitHub Release (draft)
+    name: Publish GitHub Release (draft, manual dispatch only)
     needs: [build-matrix, universal-package]
     runs-on: ubuntu-latest
-    # Tag pushes create a draft. workflow_dispatch creates one only when requested,
-    # attaching assets to an existing tag that must match Scripts/version.env.
+    # Tagged runs validate tests/builds only. Production Sparkle artifacts are
+    # signed locally and published after artifact verification; avoid creating a
+    # CI draft that can race with the locally signed release. A draft remains
+    # available only through an explicit workflow_dispatch request.
     if: >
-      startsWith(github.ref, 'refs/tags/v') ||
-      (github.event_name == 'workflow_dispatch' && inputs.create_draft_release == true && inputs.publish_sparkle_pages != true)
+      github.event_name == 'workflow_dispatch' &&
+      inputs.create_draft_release == true &&
+      inputs.publish_sparkle_pages != true
     permissions:
       contents: write
     steps:

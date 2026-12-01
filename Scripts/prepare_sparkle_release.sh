@@ -4,7 +4,7 @@
 #   Scripts/prepare_sparkle_release.sh --dry-run
 #   SPARKLE_APP_PATH=/path/to/universal.app \
 #   SPARKLE_OUTPUT_DIR=/tmp/release/sparkle \
-#   SPARKLE_DOWNLOAD_URL_PREFIX=https://github.com/Akruel1/MAC-Instagram-AI/releases/download/v0.4.0/ \
+#   SPARKLE_DOWNLOAD_URL_PREFIX=https://github.com/Akruel1/MAC-Instagram-AI/releases/download/v0.4.1/ \
 #     Scripts/prepare_sparkle_release.sh --prepare
 #
 # --prepare signs with the existing Sparkle Ed25519 identity in the macOS

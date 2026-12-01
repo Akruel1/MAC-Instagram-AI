@@ -14,12 +14,12 @@
 </p>
 
 <p align="center">
-  <strong>v0.4.0 Universal 2 DMG</strong> (Intel + Apple Silicon)<br>
-  <code>MAC-Instagram-AI-v0.4.0-universal.dmg</code>
+  <strong>v0.4.1 Universal 2 DMG</strong> (Intel + Apple Silicon)<br>
+  <code>MAC-Instagram-AI-v0.4.1-universal.dmg</code>
 </p>
 
 <p align="center">
-  <sub>Built locally for handoff. GitHub Release is not created automatically.</sub>
+  <sub>Production release artifacts and checksums are published through GitHub Releases.</sub>
 </p>
 
 ---
@@ -42,7 +42,7 @@ Instagram AI Studio is a **native SwiftUI** macOS application for managing local
 
 ## Installation
 
-1. Open `MAC-Instagram-AI-v0.4.0-universal.dmg` (Universal 2 — works on Intel and Apple Silicon).
+1. Open `MAC-Instagram-AI-v0.4.1-universal.dmg` (Universal 2 — works on Intel and Apple Silicon).
 2. Drag **Instagram AI Studio** into **Applications**.
 3. Launch from Applications (see Gatekeeper notes below).
 
@@ -55,7 +55,7 @@ Instagram AI Studio is a **native SwiftUI** macOS application for managing local
 | Local Cloudflare / Wrangler / Node | **Not required** |
 | Cloud Worker | `https://instagram-ai-studio-token-exchange.tecca5864.workers.dev` |
 
-SHA-256: see `MAC-Instagram-AI-v0.4.0-universal.dmg.sha256`.
+SHA-256: see `MAC-Instagram-AI-v0.4.1-universal.dmg.sha256`.
 
 ### Connect Instagram & Claude
 
